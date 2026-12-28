@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.12.19
+// @version      0.12.20
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。
@@ -21,7 +21,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.12.19';
+  const TOOL_VERSION = '0.12.20';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
     SHINY_MOOD: [[0.15, 0.3, 0.6], [0.6, 1, 1], [0.2, 2, 1.6], [0.05, 3, 2.5]],
@@ -891,6 +891,15 @@
 #pctool-root .pct-progress-text{flex:1 1 auto;min-width:0}
 #pctool-root .pct-team-progress .pct-small-btn{flex:0 0 auto}
 #pctool-root .pct-team-chips{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin-bottom:6px}
+#pctool-root .pct-manual-box{background:#182033;border:1px solid #2c3a55;border-radius:8px;padding:6px;margin-bottom:6px}
+#pctool-root .pct-manual-actions{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+#pctool-root .pct-manual-actions:last-child{margin-bottom:0}
+#pctool-root .pct-manual-actions .pct-team-add{flex:1 1 auto}
+#pctool-root .pct-manual-rank{flex:0 0 82px;background:#151924;border:1px solid #303548;border-radius:6px;color:#e8eaf2;padding:5px 6px;font-size:12px;outline:none}
+#pctool-root .pct-manual-shiny{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#d9deef;white-space:nowrap;cursor:pointer}
+#pctool-root .pct-manual-shiny input{accent-color:#ffcb05;margin:0;cursor:pointer}
+#pctool-root .pct-manual-actions .pct-small-btn{flex:0 0 auto}
+#pctool-root .pct-chip-sim{flex:0 0 auto;font-size:9px;line-height:1.4;color:#9ecbff;border:1px solid #31507a;background:#1b2b44;border-radius:4px;padding:0 3px}
 #pctool-root .pct-team-chip{display:flex;align-items:center;gap:3px;min-width:0;background:#22293c;border:1px solid #323b55;border-radius:6px;padding:3px 5px;font-size:11px;color:#d9deef;white-space:nowrap}
 #pctool-root .pct-chip-nm{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #pctool-root .pct-chip-meta{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto;font-size:10px;color:#9aa0b4;white-space:nowrap}
@@ -952,6 +961,7 @@
     const state = { open: false, tab: 'map', timer: null, mapState: null, luckState: null,
       team: { loading: false, mode: 'legend', data: null, engine: null, error: '', query: '', zoneId: null, tier: 0,
         busy: false, busyKind: '', progress: '', result: null, manual: null, custom: [], monQuery: '', msg: '', lendCands: {},
+        manualQuery: '', manualPick: null, manualRank: 0, manualShiny: false, virtual: {}, virtualSeq: 0,
         underStart: 1, underResult: tLoadUnderResult(), underMsg: '',
         underFriends: tLoadUnderFriendPref(), underFriendsList: null, underFriendsLoading: false,
         underFriendsError: '', underFriendsAt: 0, underFriendsPromise: null, underFriendsLocked: 0,
@@ -1097,6 +1107,12 @@
           if (c && !have.has(String(c.mon.uid))) { cands.push(c); have.add(String(c.mon.uid)); }
         }
       }
+      // 手动添加的“模拟用”宝可梦：只参与计算，不写入游戏存档。
+      const haveV = new Set(cands.map(c => String(c.mon.uid)));
+      for (const spec of Object.values(T.virtual || {})) {
+        const c = tManualCandidate(spec, data, eng, cap);
+        if (c && !haveV.has(String(c.mon.uid))) { cands.push(c); haveV.add(String(c.mon.uid)); }
+      }
       return { T, data, eng, save, zone, tier, cap, region, cands, mode, today, candMap: new Map(cands.map(c => [c.mon.uid, c])) };
     }
     // 清理团队模式里已经失效的好友借出宝可梦（当天被传说战/团体战/地下派遣等占用，或已不在读取缓存中），
@@ -1125,6 +1141,7 @@
         msgs.push('推荐结果中的好友借出宝可梦已失效或今日已被占用，请重新推荐');
       }
       if (msgs.length) T.msg = msgs.join('；') + '。';
+      tPruneVirtualTo(T);
       // 清理缓存中当天已被占用的借出宝可梦，后续读取/切换模式前不再沿用。
       if (T.lendCands && typeof T.lendCands === 'object') {
         for (const uid of Object.keys(T.lendCands)) if (usage.blocked(uid)) delete T.lendCands[uid];
@@ -1324,13 +1341,33 @@
       const modeSel = body.querySelector('.pct-team-mode');
       if (modeSel) modeSel.addEventListener('change', () => {
         T.mode = modeSel.value;
-        T.query = ''; T.result = null; T.manual = null; T.custom = []; T.msg = ''; T.monQuery = ''; T.lendCands = {};
+        T.query = ''; T.result = null; T.manual = null; T.custom = []; T.virtual = {}; T.manualQuery = ''; T.manualPick = null; T.msg = ''; T.monQuery = ''; T.lendCands = {};
         if (T.mode === 'wb' || T.mode === 'wbcap') { T.zoneId = 493; T.tier = 0; }
         else if (T.mode === 'bloc') { T.zoneId = 0; T.tier = 0; }
         else if (T.mode === 'mega') { T.zoneId = bossForWeekKey(weekKeyOf(Date.now())); T.tier = 1; }
         else { T.zoneId = null; T.tier = 0; }
         renderTeamBody();
       });
+      const refreshBundle = body.querySelector('[data-act="team-refresh-bundle"]');
+      if (refreshBundle) refreshBundle.onclick = async () => {
+        if (T.busy || T.loading) return;
+        const oldCore = { data: TEAM_CORE.data, engine: TEAM_CORE.engine, learnAll: TEAM_CORE.learnAll, source: TEAM_CORE.source };
+        T.loading = true; T.result = null; T.manual = null;
+        TEAM_CORE.data = null; TEAM_CORE.engine = null; TEAM_CORE.learnAll = null; TEAM_CORE.source = ''; TEAM_CORE.error = '';
+        renderTeamBody(true);
+        try {
+          const core = await tEnsureTeamData();
+          T.data = core.data; T.engine = core.engine;
+          T.loading = false;
+          T.msg = '已重新读取游戏脚本并解析最新数据（' + new Date().toLocaleTimeString() + '）。';
+          if (state.open && state.tab === 'team') renderTeamBody(true);
+        } catch (e) {
+          TEAM_CORE.data = oldCore.data; TEAM_CORE.engine = oldCore.engine; TEAM_CORE.learnAll = oldCore.learnAll; TEAM_CORE.source = oldCore.source;
+          T.loading = false;
+          T.msg = '刷新数据失败：' + ((e && e.message) || e) + '（仍使用之前读取的数据）';
+          if (state.open && state.tab === 'team') renderTeamBody(true);
+        }
+      };
       const ctx0 = teamCtx();
       const candMap = ctx0.error ? new Map() : ctx0.candMap;
       const search = body.querySelector('.pct-team-search');
@@ -1344,13 +1381,13 @@
         T.zoneId = Number(zsel.value) || null;
         T.tier = T.mode === 'mega' ? 1 : 0;
         if (T.mode !== 'mega' && T.mode !== 'legend') T.tier = 0;
-        T.result = null; T.manual = null; T.custom = []; T.msg = ''; T.monQuery = ''; T.lendCands = {};
+        T.result = null; T.manual = null; T.custom = []; T.virtual = {}; T.manualQuery = ''; T.manualPick = null; T.msg = ''; T.monQuery = ''; T.lendCands = {};
         renderTeamBody();
       });
       const tsel = body.querySelector('.pct-team-tier');
       if (tsel) tsel.addEventListener('change', () => {
         T.tier = Number(tsel.value) || 0;
-        T.result = null; T.manual = null; T.custom = []; T.msg = ''; T.lendCands = {};
+        T.result = null; T.manual = null; T.msg = '';
         renderTeamBody();
       });
       const cur = body.querySelector('[data-act="team-current"]');
@@ -1363,7 +1400,7 @@
         T.zoneId = dmode === 'bloc' ? 0 : r.zone.id;
         T.tier = (dmode === 'wb' || dmode === 'wbcap' || dmode === 'bloc') ? 0 : (r.tier || (dmode === 'mega' ? 1 : 0));
         T.query = '';
-        T.result = null; T.manual = null; T.custom = []; T.msg = '已选择当前打开的' + tModeLabel(dmode) + '（' + r.label + '）。'; T.lendCands = {};
+        T.result = null; T.manual = null; T.custom = []; T.virtual = {}; T.manualQuery = ''; T.manualPick = null; T.msg = '已选择当前打开的' + tModeLabel(dmode) + '（' + r.label + '）。'; T.lendCands = {};
         renderTeamBody();
       };
       const readBtn = body.querySelector('[data-act="team-read-picker"]');
@@ -1382,6 +1419,7 @@
             picked.push(cand);
           }
           T.custom = picked.map(c => String(c.mon.uid));
+          T.virtual = {}; T.manualQuery = ''; T.manualPick = null;
           T.manual = null;
           T.msg = picked.length
             ? '已读取游戏当前冒险队伍（' + picked.length + ' 只）' + (skipped ? '，忽略 ' + skipped + ' 只当前不可用的宝可梦。' : '。')
@@ -1404,7 +1442,7 @@
           const dzid = dmode === 'bloc' ? 0 : det.zone.id;
           if ((T.mode || 'legend') !== dmode || dzid !== T.zoneId || dtier !== (T.tier || 0)) {
             T.mode = dmode; T.zoneId = dzid; T.tier = dtier;
-            T.result = null; T.manual = null; T.msg = '';
+            T.result = null; T.manual = null; T.virtual = {}; T.manualQuery = ''; T.manualPick = null; T.msg = '';
             ctx = teamCtx();
             if (ctx.error) { T.msg = ctx.error; renderTeamBody(); return; }
           }
@@ -1422,6 +1460,7 @@
           picked.push(cand);
         }
         T.custom = picked.map(c => String(c.mon.uid));
+        T.virtual = {}; T.manualQuery = ''; T.manualPick = null;
         T.manual = null;
         T.msg = picked.length
           ? '已读取选队页阵容（' + picked.length + ' 只）' + (skipped ? '，忽略 ' + skipped + ' 只不符合条件的宝可梦。' : '。')
@@ -1432,12 +1471,13 @@
         btn.onclick = () => {
           const uid = String(btn.dataset.uid);
           T.custom = T.custom.filter(u => String(u) !== uid);
+          if (T.virtual && T.virtual[uid]) delete T.virtual[uid];
           T.manual = null; T.msg = '';
           renderTeamBody();
         };
       });
       const clearBtn = body.querySelector('[data-act="team-clear"]');
-      if (clearBtn) clearBtn.onclick = () => { T.custom = []; T.manual = null; T.msg = ''; renderTeamBody(); };
+      if (clearBtn) clearBtn.onclick = () => { T.custom = []; T.virtual = {}; T.manual = null; T.msg = ''; renderTeamBody(); };
       async function computeManual(uidList, msg) {
         const ctx = teamCtx();
         if (ctx.error) { T.msg = ctx.error; return; }
@@ -1460,6 +1500,44 @@
         };
         if (msg) T.msg = msg;
       }
+      const monSearch = body.querySelector('.pct-manual-search');
+      if (monSearch) monSearch.addEventListener('input', () => {
+        T.manualQuery = monSearch.value;
+        T.manualPick = null;
+        const sel = body.querySelector('.pct-manual-species');
+        if (sel) sel.innerHTML = tManualOptionsHtml(T, data);
+      });
+      const monSel = body.querySelector('.pct-manual-species');
+      if (monSel) monSel.addEventListener('change', () => { T.manualPick = Number(monSel.value) || null; });
+      const rankSel = body.querySelector('.pct-manual-rank');
+      if (rankSel) rankSel.addEventListener('change', () => { T.manualRank = Number(rankSel.value) || 0; });
+      const shinyCb = body.querySelector('.pct-manual-shiny-cb');
+      if (shinyCb) shinyCb.addEventListener('change', () => { T.manualShiny = !!shinyCb.checked; });
+      const addBtn = body.querySelector('[data-act="team-manual-add"]');
+      if (addBtn) addBtn.onclick = () => {
+        if (T.busy) return;
+        const id = Number(monSel && monSel.value);
+        if (!id) { T.msg = '请先搜索并选择一只宝可梦。'; renderTeamBody(); return; }
+        const ctx = teamCtx();
+        if (ctx.error) { T.msg = ctx.error; renderTeamBody(); return; }
+        const size = ctx.mode === 'bloc' ? (data.cfg.BLOC_BOSS?.TEAM || BLOC_BOSS_FALLBACK.TEAM || 10) : (data.cfg.TEAM_SIZE || 6);
+        if (T.custom.length >= size) { T.msg = '当前阵容已满（' + size + ' 只），请先移除一只。'; renderTeamBody(); return; }
+        const current = T.custom.map(u => ctx.candMap.get(String(u))).filter(Boolean);
+        const spec = { uid: 'm:' + id + ':' + (++T.virtualSeq), id, rank: Number(T.manualRank) || 0, shiny: !!T.manualShiny };
+        const cand = tManualCandidate(spec, data, ctx.eng, ctx.cap);
+        if (!cand) { T.msg = '该宝可梦无法用于模拟。'; renderTeamBody(); return; }
+        if (!tCanAddEventMember(current, cand, ctx.tier, data)) {
+          T.msg = '无法添加：当前阵容已有同种/同宝可梦，或不符合该战斗的出战规则。';
+          renderTeamBody();
+          return;
+        }
+        T.virtual[spec.uid] = spec;
+        T.custom.push(spec.uid);
+        T.manual = null;
+        T.manualPick = id;
+        T.msg = '已添加模拟精灵：' + tNameOf(id, data) + '（等阶 ' + spec.rank + (spec.shiny ? ' · 闪光' : '') + '，Lv.' + Math.min(Number(ctx.cap) || 100, Number(data.cfg.MAX_LEVEL) || 100) + '）。';
+        renderTeamBody(true);
+      };
       const simBtn = body.querySelector('[data-act="team-simulate"]');
       if (simBtn) simBtn.onclick = async () => {
         if (T.busy) return;
@@ -4781,6 +4859,24 @@
       === (tNativeRegion(mon.reg) === tNativeRegion(link.to));
     return tCurrentCandidates({ ...save, link: null }, true, cap, allow, data, eng);
   }
+  // 手动配置的模拟宝可梦：按当前难度等级上限生成候选，不依赖存档，不写回游戏。
+  function tManualCandidate(spec, data, eng, cap) {
+    if (!spec) return null;
+    const id = Number(spec.id);
+    const sp = data && data.species && data.species[id];
+    if (!sp || !spec.uid) return null;
+    const maxLevel = (data.cfg && data.cfg.MAX_LEVEL) || 100;
+    const level = Math.max(1, Math.min(Number(cap == null ? maxLevel : cap) || maxLevel, maxLevel));
+    const mon = { uid: String(spec.uid), id, level, rank: tRankOf(spec), shiny: !!spec.shiny, manual: true };
+    const proj = { ...mon, level, types: sp.types };
+    const hp = eng && typeof eng.maxHp === 'function' ? eng.maxHp(proj) : 1;
+    return { mon, base: proj, proj, species: sp, hp, hpCur: hp, actualLevel: level, needTrain: false, awayNote: '', manual: true };
+  }
+  function tPruneVirtualTo(T) {
+    if (!T || !T.virtual || typeof T.virtual !== 'object') return;
+    const keep = new Set((Array.isArray(T.custom) ? T.custom : []).map(String));
+    for (const uid of Object.keys(T.virtual)) if (!keep.has(String(uid))) delete T.virtual[uid];
+  }
   // 低进化链形态可跳过搜索；超进化不算普通进化，超进化前的最终形态必须保留
   function tIsLowEvo(id, data) {
     const sp = data.species?.[id];
@@ -4791,7 +4887,7 @@
   }
   function tFilterSearchCands(cands, data, startUids) {
     const keep = new Set((startUids || []).map(String));
-    return (cands || []).filter(c => keep.has(String(c.mon.uid)) || (c.mon && tIsBorrowedMon(c.mon)) || !tIsLowEvo(c.mon.id, data));
+    return (cands || []).filter(c => keep.has(String(c.mon.uid)) || (c.mon && tIsBorrowedMon(c.mon)) || !!(c.manual || (c.mon && c.mon.manual)) || !tIsLowEvo(c.mon.id, data));
   }
   const tLegendLevel = (zone, tier, data) => tier ? data.cfg.MAX_LEVEL : (zone.level ?? data.cfg.MAX_LEVEL);
 
@@ -7972,6 +8068,7 @@
       rank: tRankOf(c.mon),
       shiny: !!c.mon.shiny,
       note: c.awayNote || '',
+      manual: !!(c.manual || (c.mon && c.mon.manual)),
       borrowed: !!(c.borrowed || (c.mon && c.mon.lent)),
       friendName: c.friendName || '',
       friendBonus: +c.friendBonus || 0
@@ -8035,6 +8132,34 @@
       return '<option value="' + z.id + '"' + (T.zoneId === z.id ? ' selected' : '') + '>' + label + '</option>';
     }).join('');
   }
+  let T_MANUAL_SPECIES_CACHE = null;
+  function tManualSpeciesIndex(data) {
+    if (T_MANUAL_SPECIES_CACHE && T_MANUAL_SPECIES_CACHE.data === data) return T_MANUAL_SPECIES_CACHE.list;
+    const list = Object.values((data && data.species) || {}).filter(sp => sp && sp.id != null).map(sp => {
+      const name = tNameOf(sp.id, data);
+      return {
+        id: sp.id, name,
+        search: [name, sp.name, sp.id, '#' + sp.id, sp.slug, ...(sp.types || [])].filter(v => v != null).join(' ').toLowerCase()
+      };
+    }).sort((a, b) => a.id - b.id);
+    T_MANUAL_SPECIES_CACHE = { data, list };
+    return list;
+  }
+  function tManualOptionsHtml(T, data) {
+    const q = String((T && T.manualQuery) || '').trim().toLowerCase();
+    const all = tManualSpeciesIndex(data);
+    const matches = q ? all.filter(x => x.search.includes(q)) : all;
+    if (!matches.length) return '<option value="">没有匹配的宝可梦（试试名称或编号）</option>';
+    const limit = q ? 200 : 80;
+    const shown = matches.slice(0, limit);
+    let sel = T && T.manualPick != null ? String(T.manualPick) : '';
+    if (!shown.some(x => String(x.id) === sel)) sel = q ? String(shown[0].id) : '';
+    const hint = matches.length > limit
+      ? '— 匹配 ' + matches.length + ' 只，显示前 ' + limit + ' 只，继续输入可缩小范围 —'
+      : '— 选择精灵（共 ' + matches.length + ' 只）—';
+    return '<option value=""' + (sel ? '' : ' selected') + '>' + hint + '</option>'
+      + shown.map(x => '<option value="' + x.id + '"' + (sel === String(x.id) ? ' selected' : '') + '>#' + x.id + ' ' + esc(x.name) + '</option>').join('');
+  }
   function tTierOptionsHtml(zone, tier, data, save) {
     const nt = Number(tier) || 0;
     const tiers = tZoneTiers(zone, data, save);
@@ -8063,12 +8188,13 @@
       const rk = m.rank == null ? 0 : m.rank;
       const trainTxt = m.needTrain ? '需练级' : '';
       const friend = !!m.borrowed;
+      const sim = !!m.manual;
       const fPct = friend && m.friendBonus > 0 ? Math.round(m.friendBonus * 100) : 0;
       const friendTitle = friend ? '好友' + (m.friendName || '') + '借出' + (fPct ? ' · 地下掉落 +' + fPct + '%' : '') : '';
-      const title = m.name + ' Lv.' + m.level + (m.needTrain ? '（当前Lv.' + m.actualLevel + '，按100级参与计算，需练级）' : '') + ' 等阶' + rk + (m.shiny ? ' 异色' : '') + (friend ? ' · ' + friendTitle : '') + (m.note ? ' · ' + m.note : '');
+      const title = m.name + ' Lv.' + m.level + (m.needTrain ? '（当前Lv.' + m.actualLevel + '，按100级参与计算，需练级）' : '') + ' 等阶' + rk + (m.shiny ? ' 异色' : '') + (sim ? ' · 手动添加的模拟宝可梦，不写入游戏存档' : '') + (friend ? ' · ' + friendTitle : '') + (m.note ? ' · ' + m.note : '');
       return '<span class="pct-team-chip" title="' + esc(title) + '">'
         + '<span class="pct-chip-nm">' + esc(m.name) + '</span>'
-        + '<span class="pct-chip-meta">' + (friend ? '<span class="pct-chip-friend" title="' + esc(friendTitle) + '">借</span>' : '') + '<span class="pct-chip-lv">Lv.' + m.level + (m.needTrain ? '*' : '') + '</span>'
+        + '<span class="pct-chip-meta">' + (sim ? '<span class="pct-chip-sim" title="手动添加的模拟宝可梦，不写入游戏存档">模拟</span>' : '') + (friend ? '<span class="pct-chip-friend" title="' + esc(friendTitle) + '">借</span>' : '') + '<span class="pct-chip-lv">Lv.' + m.level + (m.needTrain ? '*' : '') + '</span>'
         + '<span class="pct-chip-rk">阶' + rk + '</span>' + (m.shiny ? '<span class="pct-chip-sh">✦</span>' : '')
         + (trainTxt ? '<span class="pct-chip-rk pct-chip-train" title="当前Lv.' + esc(String(m.actualLevel)) + '，按100级计算，派遣前需练级">需练级</span>' : '')
         + (m.note ? '<span class="pct-chip-rk">' + esc(m.note.includes('取回') ? '需取回' : '需收回') + '</span>' : '') + '</span>'
@@ -8281,6 +8407,7 @@
     h += '<div class="pct-team-row">'
       + (showTier ? '<select class="pct-team-tier" aria-label="难度">' + tTierOptionsHtml(zone, mode === 'mega' ? (T.tier || 1) : T.tier, data, save) + '</select>' : '<span class="pct-sub">' + subTxt + '</span>')
       + (mode === 'weather' ? '' : '<button class="pct-small-btn" type="button" data-act="team-current">' + curLabel + '</button>')
+      + '<button class="pct-small-btn" type="button" data-act="team-refresh-bundle" title="重新下载游戏脚本并读取最新 Boss 数值">刷新数据</button>'
       + '</div>';
     if (!zone) {
       const hint = mode === 'bloc' ? '未读取到今日宝可方块首领数据：请先打开游戏里的宝可方块首领页面（让游戏加载今日首领），再点右下角刷新。'
@@ -8312,6 +8439,10 @@
         const lc = tTeamLendCandidate(info, data, eng, cap);
         if (lc && !candMap.has(String(lc.mon.uid))) candMap.set(String(lc.mon.uid), lc);
       }
+    }
+    for (const spec of Object.values(T.virtual || {})) {
+      const vc = tManualCandidate(spec, data, eng, cap);
+      if (vc && !candMap.has(String(vc.mon.uid))) { candMap.set(String(vc.mon.uid), vc); cands.push(vc); }
     }
     const customInfos = T.custom.map(uid => candMap.get(String(uid)) ? tCandInfo(candMap.get(String(uid)), data) : tMonInfoByUid(uid, save, data)).filter(Boolean);
 
@@ -8376,6 +8507,17 @@
               : '在游戏里打开对应战斗的选队页并选好阵容，然后点“读取打开的阵容页”。';
       h += '<div class="pct-sub">' + emptyTxt + '</div>';
     }
+    h += '<div class="pct-sec"><b>手动添加精灵</b><span>模拟用 · 不写入存档</span></div>';
+    h += '<div class="pct-manual-box">';
+    h += '<div class="pct-team-searchrow"><input class="pct-team-mon-search pct-manual-search" type="search" placeholder="搜索精灵：中文名 / 编号 / 英文名" value="' + esc(T.manualQuery || '') + '"></div>';
+    h += '<div class="pct-manual-actions"><select class="pct-team-add pct-manual-species" aria-label="选择要模拟的精灵">' + tManualOptionsHtml(T, data) + '</select></div>';
+    h += '<div class="pct-manual-actions">';
+    h += '<select class="pct-manual-rank" aria-label="模拟等阶">' + [0, 1, 2, 3, 4, 5].map(n => '<option value="' + n + '"' + ((Number(T.manualRank) || 0) === n ? ' selected' : '') + '>等阶 ' + n + '</option>').join('') + '</select>';
+    h += '<label class="pct-manual-shiny"><input class="pct-manual-shiny-cb" type="checkbox"' + (T.manualShiny ? ' checked' : '') + '> 闪光</label>';
+    h += '<button class="pct-small-btn" type="button" data-act="team-manual-add"' + (T.custom.length >= size || T.busy ? ' disabled' : '') + '>添加</button>';
+    h += '</div>';
+    h += '<div class="pct-sub">手动宝可梦按当前难度等级上限 Lv.' + cap + ' 计算；可切到未解锁难度验证，切难度不会清空当前阵容。</div>';
+    h += '</div>';
     h += '<div class="pct-team-row"><button class="pct-btn" type="button" data-act="team-read-picker">' + (mode === 'weather' ? '读取当前冒险队伍' : '读取打开的阵容页') + '</button>'
       + '<button class="pct-small-btn" type="button" data-act="team-clear">清空</button></div>';
     h += '<div class="pct-team-row"><button class="pct-btn" type="button" data-act="team-simulate"' + (T.busy ? ' disabled' : '') + '>' + (T.busyKind === 'sim' ? '模拟中…' : mode === 'wb' ? '计算伤害' : mode === 'bloc' ? '模拟结果' : '模拟胜率') + '</button></div>';
@@ -8403,7 +8545,7 @@
     } else {
       note = '· 胜率由游戏公式模拟（固定种子随机数不可控，这里每次点击重新跑 300 次模拟），与游戏结果可能有少量波动。<br>'
         + '· 读取的是当前存档里可出战的宝可梦（会按区域连接规则过滤，并按战斗等级上限计算）。<br>'
-        + '· 自定义阵容可以直接读取游戏里打开的选队页，或手动从候选里添加。';
+        + '· 自定义阵容可以读取游戏里打开的选队页，或用“手动添加精灵”搜索添加；手动添加的宝可梦只用于模拟，不写入存档。';
     }
     h += '<div class="pct-note">' + note + '</div>';
     h += '</div>';
@@ -8434,6 +8576,7 @@
       tParseBundle, tParseLegends, tMakeEngine, tEventCandidates, tSearchLegendTeam, tSearchLegendTeamAsync, tLegendOdds, tLegendOddsAsync, tLegendSetup, tLegendBoss, tLegendCaptureProb,
       tDetectOpenLegend, tReadOpenPickerUids, tEnsureTeamData, tFindZone, tNameOf, tZoneList, tZoneTiers, tTierOptionsHtml, tTextTier, tZoneFromText, renderTeamHtml, TEAM_CORE,
       tCandInfo, tRankOf, tEventSpeciesKey, tCanAddEventMember, tCanAddTeamMembers, tGameHistoryUids, tIsBorrowedMon,
+      tManualCandidate, tPruneVirtualTo, tManualOptionsHtml, tManualSpeciesIndex,
       tWbZone, tMegaZone, tWeatherRaids, tWeatherZoneByKey, tWeatherZone, tWeatherActiveAt, tWorldBossState, tWbRestingUids,
       tWbPower, tWbDuration, tWbPlan, tSearchWbTeam, tWbCandidates, tAdventureLevel, tWeatherBoss, tWeatherMemberStats, tWeatherFightOnce,
       tWeatherSim, tWeatherEvaluate, tSearchWeatherTeam, tSearchWeatherTeamAsync, tWeatherOdds, tWeatherOddsAsync, tOddsCardHtml,
