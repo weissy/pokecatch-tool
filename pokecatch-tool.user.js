@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.12.20
+// @version      0.12.21
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。
@@ -21,7 +21,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.12.20';
+  const TOOL_VERSION = '0.12.21';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
     SHINY_MOOD: [[0.15, 0.3, 0.6], [0.6, 1, 1], [0.2, 2, 1.6], [0.05, 3, 2.5]],
@@ -3332,8 +3332,10 @@
     const formDefaults = { KALOS: kalos || {}, POKEDEX: { some: () => true } };
     const formPrefix = tExportPrefix(source, 'POKEDEX') || tExportPrefix(source, 'FORMS');
     if (formPrefix) formDefaults[formPrefix] = { KALOS: formDefaults.KALOS, POKEDEX: formDefaults.POKEDEX };
+    // 形态字面量内部会直接引用模块命名空间（t.KALOS / t.POKEDEX / t.MOVES 等），与导出前缀不一定相同。
+    if (!formDefaults.t) formDefaults.t = { KALOS: formDefaults.KALOS, POKEDEX: formDefaults.POKEDEX, MOVES: moves, EVOLUTIONS: evolutions };
     try { forms = tEvalSandbox(formsLit, formDefaults); } catch (e) {
-      try { forms = tEvalLit(formsLit, { KALOS: formDefaults.KALOS, POKEDEX: formDefaults.POKEDEX }); } catch (e2) { return; }
+      try { forms = tEvalLit(formsLit, formDefaults); } catch (e2) { return; }
     }
     try { megaMoves = tEvalLit(megaLit); } catch (e) {}
     try { ownMoves = tEvalLit(ownLit); } catch (e) {}
@@ -3389,7 +3391,12 @@
   function tParseLegends(src, cfgFull) {
     const legendDefaults = {};
     const exportName = tExportPrefix(src, 'POKEDEX');
-    if (exportName && exportName !== 'a' && cfgFull) legendDefaults[exportName] = { CONFIG: cfgFull };
+    if (cfgFull) {
+      // 传说区字面量里会直接引用模块命名空间（如 t.CONFIG.CELLS），与 POKEDEX 的导出前缀不一定相同。
+      if (!legendDefaults.t) legendDefaults.t = {};
+      if (!legendDefaults.t.CONFIG) legendDefaults.t.CONFIG = cfgFull;
+      if (exportName && exportName !== 'a') legendDefaults[exportName] = { CONFIG: cfgFull };
+    }
     const looksLikeZones = v => Array.isArray(v) && v.length > 5 && v.every(z => z && typeof z.id === 'number' && z.region);
     const names = tModuleNames(src, 'LegendZones');
     let zones = null;
@@ -5732,7 +5739,10 @@
     }
   }
   /* ---------------- 地下通道配队 ---------------- */
-  const T_UNDER_THEME_ZH = { flooded: '水淹', volcanic: '火山', crystal: '水晶', dark: '幽暗', ancient: '远古', galleries: '回廊' };
+  const T_UNDER_THEME_ZH = {
+    flooded: '水淹', volcanic: '火山', crystal: '水晶', dark: '幽暗', ancient: '远古', galleries: '回廊',
+    lush: '繁茂', industrial: '工业', frozen: '冰封', ossuary: '骸骨', hideout: '据点', meteor: '陨石'
+  };
   const T_UNDER_THEME_TYPES_ZH = { water: '水', grass: '草', electric: '电', fire: '火', rock: '岩', ground: '地', ice: '冰', psychic: '超', steel: '钢', ghost: '鬼', dark: '恶', poison: '毒', dragon: '龙', fighting: '格斗', fairy: '妖', normal: '一般', bug: '虫', flying: '飞' };
   const T_UNDER_GEODE_ZH = ['普通', '少见', '稀有', '传说', '至尊'];
   function tUnderThemeZh(key) { return T_UNDER_THEME_ZH[key] || key; }
@@ -8271,7 +8281,8 @@
         + (T.underFriendsAt ? ' · 更新于 ' + tUnderTimeText(T.underFriendsAt) : '') + '</span>';
     } else friendStatus = '<span class="pct-sub">请打开游戏选队窗口的“好友借出的”标签，然后点“读取好友借出”</span>';
     let h = '<div class="pct-team">';
-    h += '<div class="pct-team-meta"><b>地下通道</b><span>每日最多 ' + info.perDay + ' 次派遣 · 每队 3 只（最多 1 只超进化；好友助战每队最多 1 只借用）· 6 种环境</span></div>';
+    const themeCount = (data.cfg && data.cfg.UNDERGROUND && Array.isArray(data.cfg.UNDERGROUND.THEMES)) ? data.cfg.UNDERGROUND.THEMES.length : Object.keys(T_UNDER_THEME_ZH).length;
+    h += '<div class="pct-team-meta"><b>地下通道</b><span>每日最多 ' + info.perDay + ' 次派遣 · 每队 3 只（最多 1 只超进化；好友助战每队最多 1 只借用）· ' + themeCount + ' 种环境</span></div>';
     h += '<div class="pct-card"><div class="pct-row"><span class="pct-name">今日状态</span>'
       + '<span class="pct-pill ' + (info.left > 0 ? 'ok' : 'warn') + '">剩余 ' + info.left + ' / ' + info.perDay + ' 次</span></div>'
       + '<div class="pct-sub" style="margin-top:3px">' + esc('已派遣 ' + info.sent + ' 次 · 槽位 ' + info.slotsMax + ' 个（同时进行）· 历史最高 ' + info.best + ' 层') + '</div>'
