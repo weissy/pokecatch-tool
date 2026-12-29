@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.12.23
+// @version      0.12.24
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。
@@ -21,7 +21,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.12.23';
+  const TOOL_VERSION = '0.12.24';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
     SHINY_MOOD: [[0.15, 0.3, 0.6], [0.6, 1, 1], [0.2, 2, 1.6], [0.05, 3, 2.5]],
@@ -423,6 +423,26 @@
   function parisWeekday(ms) {
     return new Date(parisDate(ms) + 'T12:00:00Z').getUTCDay();
   }
+  const parisHourFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', hour: '2-digit', hourCycle: 'h23' });
+  function parisIsNight(ms) {
+    const h = Number(parisHourFmt.format(new Date(ms)));
+    return h >= 20 || h < 8;
+  }
+  // 传说区开放时段提示（只提示，不阻止模拟）
+  function tLegendOpenHint(zone, ms) {
+    if (!zone) return '';
+    const now = ms == null ? Date.now() : ms;
+    const parts = [];
+    if (zone.when === 'day' || zone.when === 'night') {
+      const nightNow = parisIsNight(now);
+      const openNow = zone.when === 'night' ? nightNow : !nightNow;
+      parts.push((zone.when === 'night' ? '仅夜晚开放（巴黎 20:00–08:00）' : '仅白天开放（巴黎 08:00–20:00）')
+        + (openNow ? ' · 当前开放' : ' · 当前未开放（仍可模拟）'));
+    }
+    if (zone.moon === 'full') parts.push('仅满月时开放（仍可模拟）');
+    else if (zone.moon === 'new') parts.push('仅新月时开放（仍可模拟）');
+    return parts.join(' · ');
+  }
   function nextParisMidnight(ms) {
     const f = parisDate(ms);
     const next = Date.parse(f + 'T00:00:00Z') + 86400000;
@@ -456,10 +476,13 @@
     const key = weekKeyOf(ms);
     const boss = bossForWeekKey(key);
     const nextWeekKey = new Date(Date.parse(key + 'T00:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
+    const nextBoss = bossForWeekKey(nextWeekKey);
+    const open = parisWeekday(ms) === 2;
     return {
-      weekKey: key, boss, resetAt: nextReset(ms),
-      nextWeekKey, nextBoss: bossForWeekKey(nextWeekKey),
-      open: parisWeekday(ms) === 2
+      weekKey: key, boss, nextWeekKey, nextBoss, open,
+      // 周二 00:00 开放，周三 00:00（巴黎）结束；其余时间到下一个周二 00:00
+      resetAt: open ? nextParisMidnight(ms) : nextReset(ms),
+      shownBoss: open ? boss : nextBoss
     };
   }
 
@@ -592,11 +615,35 @@
       }
       if (end < 0) return null;
       const arr = text.slice(start, end + 1);
-      // 只抽取每章的 name 与 reg，避免 eval 游戏内部引用
+      // 只抽取每章的 name 与 reg，避免 eval 游戏内部引用。
+      // 注意：关都章节没有 reg 字段（默认视为 kanto），必须按顶层对象整体计数，
+      // 否则下标会少掉关都 14 章，导致超级石掉落章节校准偏移。
       const out = [];
-      const re = /\{name:"((?:[^"\\]|\\.)*)",reg:"([a-z]+)"/g;
-      let m;
-      while ((m = re.exec(arr))) out.push({ name: m[1], reg: m[2] });
+      let d = 0, s = false, es = false, q = '', objStart = -1;
+      for (let k = 0; k < arr.length; k++) {
+        const c = arr[k];
+        if (s) {
+          if (es) es = false;
+          else if (c === '\\') es = true;
+          else if (c === q) s = false;
+          continue;
+        }
+        if (c === '"' || c === "'" || c === '`') { s = true; q = c; continue; }
+        if (c === '{') {
+          if (d === 1) objStart = k;
+          d++;
+        } else if (c === '}') {
+          d--;
+          if (d === 1 && objStart >= 0) {
+            const obj = arr.slice(objStart, k + 1);
+            const nm = /\bname:"((?:[^"\\]|\\.)*)"/.exec(obj);
+            const rg = /\breg:"([a-z]+)"/.exec(obj);
+            if (nm) out.push({ name: nm[1], reg: rg ? rg[1] : 'kanto' });
+            objStart = -1;
+          }
+        } else if (c === '[') d++;
+        else if (c === ']') d--;
+      }
       return out.length ? out : null;
     } catch (e) { return null; }
   }
@@ -1363,7 +1410,7 @@
         T.query = ''; T.result = null; T.manual = null; T.custom = []; T.virtual = {}; T.manualQuery = ''; T.manualPick = null; T.msg = ''; T.monQuery = ''; T.lendCands = {};
         if (T.mode === 'wb' || T.mode === 'wbcap') { T.zoneId = 493; T.tier = 0; }
         else if (T.mode === 'bloc') { T.zoneId = 0; T.tier = 0; }
-        else if (T.mode === 'mega') { T.zoneId = bossForWeekKey(weekKeyOf(Date.now())); T.tier = 1; }
+        else if (T.mode === 'mega') { const wk = weeklyBossInfo(Date.now()); T.zoneId = wk.open ? wk.boss : wk.nextBoss; T.tier = 1; }
         else { T.zoneId = null; T.tier = 0; }
         renderTeamBody();
       });
@@ -5013,7 +5060,7 @@
     // 与游戏一致：区域自带 weatherDamage 时优先使用（如超级超梦 X/Y 的精神场域、超级蒂安希的沙暴），
     // 否则回退到天气类型表（天气超级团体战等只有天气键、没有区域覆盖的场景）。
     const weatherDamage = zone.weatherDamage || weatherType?.damage || null;
-    const night = new Date().getHours() >= 20 || new Date().getHours() < 8;
+    const night = parisIsNight(Date.now());
     const zoneData = data.legends?.zones?.find(z => z.id === zone.id)
       || (data.legends?.roamZones || []).find(z => z.id === zone.id)
       || (data.legends?.megaZones || []).find(z => z.id === zone.id) || null;
@@ -8081,11 +8128,17 @@
   function tZoneFromText(text, data) {
     const norm = String(text || '').replace(/\s+/g, ' ').trim();
     if (!norm) return null;
-    const zones = [...(data.legends?.zones || []), ...(data.legends?.roamZones || [])];
+    const zones = [...(data.legends?.zones || []), ...(data.legends?.roamZones || []), ...(data.legends?.megaZones || [])];
+    // 优先完整名称与最长匹配，避免“超级超梦X”被普通“超梦”抢先命中，以及同名形态（谢米/谢米天空）歧义。
+    let bestZ = null, bestLen = 0;
     for (const z of zones) {
       const labels = [tNameOf(z.id, data), data.species?.[z.id]?.name, z.zone].filter(Boolean);
-      if (labels.some(l => norm === l || norm.includes(l))) return z;
+      for (const l of labels) {
+        const hit = norm === l ? 100000 + l.length : (norm.includes(l) ? l.length : 0);
+        if (hit > bestLen) { bestLen = hit; bestZ = z; }
+      }
     }
+    if (bestZ) return bestZ;
     const m = norm.match(/(?:contre|vs\.?|对战|对抗|挑战|迎战|對戰|對抗|挑戰|对|對)\s*(.+)$/i);
     const nm = m ? m[1].trim() : norm;
     const zh = tZhNames();
@@ -8135,18 +8188,22 @@
     // 2) 传说详情页
     const det = document.querySelector('#screen-map.active .mp-det');
     if (det) {
-      const marker = det.querySelector('[data-lz-moves],[data-lz-team],.mp-go[data-zone]');
+      const marker = det.querySelector('[data-lz-moves],[data-lz-team],[data-mr-moves],[data-mr-team],[data-mr-go],.mp-go[data-zone]');
       let zoneId = null, tier = 0;
       if (marker) {
-        zoneId = Number(marker.dataset.lzMoves || marker.dataset.lzTeam || marker.dataset.zone) || null;
+        zoneId = Number(marker.dataset.lzMoves || marker.dataset.lzTeam || marker.dataset.mrMoves || marker.dataset.mrTeam || marker.dataset.mrGo || marker.dataset.zone) || null;
       }
-      const go = det.querySelector('.mp-go[data-tier]');
-      if (go) tier = Number(go.dataset.tier) || 0;
+      const go = det.querySelector('.mp-go[data-tier], .mp-go[data-mr-tier]');
+      if (go) tier = Number(go.dataset.tier || go.dataset.mrTier) || 0;
+      if (!tier) {
+        const tm = det.querySelector('[data-mr-team][data-mr-tier]');
+        if (tm) tier = Number(tm.dataset.mrTier) || 0;
+      }
       const txt = (det.querySelector('.lz-title')?.textContent || det.querySelector('h2,h3')?.textContent || det.textContent || '').replace(/\s+/g, ' ').trim();
       const zone = zoneId ? tFindZone(data, zoneId) : tZoneFromText(txt, data);
       if (zone) {
         const detTier = tTextTier(txt, zone, data);
-        if (tZoneIsMega(data, zone)) return { zone, tier: detTier || 1, mode: 'mega', label: '地图详情页' };
+        if (tZoneIsMega(data, zone)) return { zone, tier: tier || detTier || 1, mode: 'mega', label: '地图详情页' };
         return { zone, tier: tier || detTier, mode: 'legend', label: '地图详情页' };
       }
     }
@@ -8232,8 +8289,8 @@
       return '<option value="0" selected>' + esc(tNameOf(today.boss, data) + ' · ' + today.day + ' · 喜好：' + (BLOC_TASTE_ZH[today.taste] || today.taste)) + '</option>';
     }
     if (mode === 'mega') {
-      const nowKey = weekKeyOf(Date.now());
-      const curBoss = bossForWeekKey(nowKey);
+      const wk = weeklyBossInfo(Date.now());
+      const shownBoss = wk.open ? wk.boss : wk.nextBoss;
       const list = (data.legends?.megaZones || []).filter(z => {
         if (!q) return true;
         const name = (tNameOf(z.id, data) + ' ' + z.id + ' ' + (REGION_ZH[z.region] || z.region) + ' ' + (z.zone || '')).toLowerCase();
@@ -8241,7 +8298,8 @@
       });
       if (!list.length) return '<option value="">没有匹配的传说超级团体战</option>';
       return '<option value="">— 选择传说超级团体战（共 ' + list.length + ' 个）—</option>' + list.map(z => {
-        const label = tNameOf(z.id, data) + ' · ' + (REGION_ZH[tNativeRegion(z.region)] || tNativeRegion(z.region)) + ' · Lv.' + (z.level || 100) + (z.id === curBoss ? ' · 本周首领' : '');
+        const label = tNameOf(z.id, data) + ' · ' + (REGION_ZH[tNativeRegion(z.region)] || tNativeRegion(z.region)) + ' · Lv.' + (z.level || 100)
+          + (z.id === shownBoss ? (wk.open ? ' · 本周首领' : ' · 下期首领（周二开放）') : '');
         return '<option value="' + z.id + '"' + (T.zoneId === z.id ? ' selected' : '') + '>' + esc(label) + '</option>';
       }).join('');
     }
@@ -8260,8 +8318,10 @@
     const list = tZoneList(data, save).filter(z => !q || z.search.includes(q));
     if (!list.length) return '<option value="">没有匹配的传说战</option>';
     return '<option value="">— 选择传说战（共 ' + list.length + ' 个）—</option>' + list.map(z => {
+      const tag = (z.zone.when === 'day' ? ' · 仅白天' : z.zone.when === 'night' ? ' · 仅夜晚' : '')
+        + (z.zone.moon === 'full' ? ' · 满月' : z.zone.moon === 'new' ? ' · 新月' : '');
       const label = esc(z.name) + (z.baseName && z.baseName !== z.name ? '（' + esc(z.baseName) + '）' : '')
-        + ' · ' + esc(z.regionZh) + ' · Lv.' + z.level + ' · ' + z.leaf;
+        + ' · ' + esc(z.regionZh) + ' · Lv.' + z.level + ' · ' + z.leaf + tag;
       return '<option value="' + z.id + '"' + (T.zoneId === z.id ? ' selected' : '') + '>' + label + '</option>';
     }).join('');
   }
@@ -8604,8 +8664,12 @@
     } else if (mode === 'bloc') {
       meta = '<b>' + esc(tNameOf(today.boss, data)) + '</b><span>宝可方块首领 · ' + esc(today.day) + ' · 喜好：' + esc(BLOC_TASTE_ZH[today.taste] || today.taste) + ' · 队伍最多 ' + size + ' 只</span>';
     } else if (mode === 'mega') {
-      const curBoss = bossForWeekKey(weekKeyOf(Date.now()));
-      meta = '<b>' + esc(tNameOf(zone.id, data)) + '</b><span>卡洛斯 · Lv.' + cap + ' · 传说超级团体战' + (zone.id === curBoss ? ' · 本周首领' : '') + '</span>';
+      const wk = weeklyBossInfo(Date.now());
+      let mtag = '';
+      if (wk.open && zone.id === wk.boss) mtag = ' · 本周首领';
+      else if (!wk.open && zone.id === wk.nextBoss) mtag = ' · 下期首领（周二开放）';
+      else if (!wk.open) mtag = ' · 本周休赛（周二开放，仍可模拟）';
+      meta = '<b>' + esc(tNameOf(zone.id, data)) + '</b><span>卡洛斯 · Lv.' + cap + ' · 传说超级团体战' + mtag + '</span>';
     } else if (mode === 'weather') {
       const r = STONE_RAIDS.find(x => x.key === zone.weatherKey);
       const wx = tWeatherActiveAt(zone.weatherKey, Date.now(), data);
@@ -8615,10 +8679,12 @@
         + ' · 当前窗口：' + (wx ? '开启中' : '未开启') + '</span>';
     } else {
       const roamWild = !!zone.roam && !tOwnsRoamLegend(save, zone, data) && !tier;
+      const openHint = tLegendOpenHint(zone, Date.now());
       meta = '<b>' + esc(tNameOf(zone.id, data)) + '</b><span>'
         + esc(REGION_ZH[tNativeRegion(zone.region)] || tNativeRegion(zone.region)) + ' · Lv.' + cap + ' · '
         + (roamWild ? '游走（捕获率 ' + ((data.cfg.ROAMING?.CATCH ?? 0.04) * 100).toFixed(0) + '%）' : tTierLabel(tier))
-        + (zone.roam ? (tOwnsRoamLegend(save, zone, data) ? ' · 已捕获（固定）' : ' · 游走') : '') + '</span>';
+        + (zone.roam ? (tOwnsRoamLegend(save, zone, data) ? ' · 已捕获（固定）' : ' · 游走') : '')
+        + (openHint ? ' · ' + esc(openHint) : '') + '</span>';
     }
     h += '<div class="pct-team-meta">' + meta + '</div>';
     if (T.msg) h += '<div class="pct-team-msg">' + esc(T.msg) + '</div>';
@@ -8716,7 +8782,7 @@
   try {
     window.__pctoolCore = {
       chance, raidActiveAt, nextRaidWindow, readSave, kalosDone, megaFound, gemOwned, megaInMons,
-      weeklyBossInfo, bossForWeekKey, buildMapState, STONE_RAIDS, LEGEND_MEGA, WILD_DROPS, SPOT_DROPS,
+      weeklyBossInfo, bossForWeekKey, tLegendOpenHint, parisIsNight, parseChapters, tZoneOptionsHtml, buildMapState, STONE_RAIDS, LEGEND_MEGA, WILD_DROPS, SPOT_DROPS,
       weekKeyOf, nextReset, renderMapHtml, T_WORLD_TRADE_FALLBACK, T_MARKET_LABELS, T_MARKET_SHORT,
       tMarketCfg, tExtractWorldTrade, tMarketHash, tMarketRng, tMarketMoodLevel, tMarketDayHours,
       tMarketLabel, tMarketShort, marketCardHtml,
