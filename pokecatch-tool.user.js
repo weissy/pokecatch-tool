@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.12.21
+// @version      0.12.22
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。
@@ -21,7 +21,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.12.21';
+  const TOOL_VERSION = '0.12.22';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
     SHINY_MOOD: [[0.15, 0.3, 0.6], [0.6, 1, 1], [0.2, 2, 1.6], [0.05, 3, 2.5]],
@@ -3875,6 +3875,8 @@
     const shinyStat = mon => {
       if (!mon || !mon.shiny) return 0;
       if ((cfg.SHINY_DEX || {}).ON && isMine(mon)) return regionShinyDex(regionOfDexId(mon.id));
+      // 游戏规则：sb >= 0 时优先使用 sb/100（如闪光 Boss 的 ELITE.CHROMA.STAT=15），否则回退默认闪光加成。
+      if (mon.sb != null && +mon.sb >= 0) return (+mon.sb) / 100;
       return cfg.SHINY_STAT_BONUS ?? .1;
     };
     const Ms = mon => shinyStat(mon);
@@ -4422,7 +4424,8 @@
       const ct = battle.zoneData || {};
       const allies = battle.allies.filter(a => a.hp > 0);
       if (!allies.length) return;
-      boss.rage = Math.min(boss.rageMax, (boss.rage || 0) + 1);
+      // 与游戏一致：RAGE_TEAM 开启时按“当前存活队友数”分摊每次受击的怒气增量（减员越多涨得越快）。
+      boss.rage = Math.min(boss.rageMax, (boss.rage || 0) + tLegendRageGain(cfg, allies.length));
       const full = boss.rage >= boss.rageMax;
       const baseMult = (cfg.ENEMY_DAMAGE?.static ?? 1) * (battle.power || 1);
       const strike = (target, mv, mult) => {
@@ -4962,6 +4965,8 @@
     const sp = data.species[bossId] || data.species[zone.id];
     if (!sp) return null;
     const bossMon = { id: bossId, level, shiny: !!zone.shiny || chroma };
+    // 游戏会为闪光（chroma）Boss 显式写入 sb=ELITE.CHROMA.STAT*100（当前为 15% 全属性加成）。
+    if (chroma && cfg.ELITE?.CHROMA?.STAT != null && +cfg.ELITE.CHROMA.STAT >= 0) bossMon.sb = (+cfg.ELITE.CHROMA.STAT) * 100;
     if (isElite) { bossMon.rank = realTier; bossMon.elite = realTier; }
     const aura = (isElite || zroam) ? 1 : tLegendAura(team, data);
     let hpPower, powerKnob;
@@ -5045,6 +5050,14 @@
       eliteTier: realTier, chroma, mcap, isWeather, isWbCap, isRoamWild, weather, setup
     };
     return boss;
+  }
+  // 与游戏一致：RAGE_TEAM 开启时，每次受到有效攻击的怒气增量 = TEAM_SIZE / max(1, min(TEAM_SIZE, 存活队友数))；
+  // 旧版游戏按开战时固定队伍数计算（满队=+1），当前版本减员后怒气增长加快。
+  function tLegendRageGain(cfg, aliveCount) {
+    const teamSize = (cfg && cfg.TEAM_SIZE) || 6;
+    const lz = (cfg && cfg.LEGEND_ZONE) || {};
+    const denom = lz.RAGE_TEAM ? Math.max(1, Math.min(teamSize, +aliveCount || 0)) : teamSize;
+    return teamSize / denom;
   }
   function tLegendBoss(zone, tier, team, eng, data, damageCache, save) {
     return tLegendSetup(zone, tier, team, eng, data, save || null);
@@ -8584,7 +8597,7 @@
       LEGEND_FIXED_NAMES, ROAM_NAMES, wildDropGroups, collectLegendSamples, collectRaidSamples, megaStats,
       updateMonSampleLog, ownMonsForLuck, LUCK_MON_LOG_KEY,
       DROP_CHAPTERS, dayPhase, dropWeatherSlot, dropActiveNow, nextDropWindow, buildDropList,
-      tParseBundle, tParseLegends, tMakeEngine, tEventCandidates, tSearchLegendTeam, tSearchLegendTeamAsync, tLegendOdds, tLegendOddsAsync, tLegendSetup, tLegendBoss, tLegendCaptureProb,
+      tParseBundle, tParseLegends, tMakeEngine, tEventCandidates, tSearchLegendTeam, tSearchLegendTeamAsync, tLegendOdds, tLegendOddsAsync, tLegendSetup, tLegendRageGain, tLegendBoss, tLegendCaptureProb,
       tDetectOpenLegend, tReadOpenPickerUids, tEnsureTeamData, tFindZone, tNameOf, tZoneList, tZoneTiers, tTierOptionsHtml, tTextTier, tZoneFromText, renderTeamHtml, TEAM_CORE,
       tCandInfo, tRankOf, tEventSpeciesKey, tCanAddEventMember, tCanAddTeamMembers, tGameHistoryUids, tIsBorrowedMon,
       tManualCandidate, tPruneVirtualTo, tManualOptionsHtml, tManualSpeciesIndex,
