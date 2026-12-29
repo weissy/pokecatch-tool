@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.12.22
+// @version      0.12.23
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。
@@ -21,7 +21,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.12.22';
+  const TOOL_VERSION = '0.12.23';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
     SHINY_MOOD: [[0.15, 0.3, 0.6], [0.6, 1, 1], [0.2, 2, 1.6], [0.05, 3, 2.5]],
@@ -988,6 +988,7 @@
         footInfo.textContent = '数据来自游戏脚本与本地存档';
         bindTeam();
         if (!state.team.data && !state.team.loading) loadTeamData();
+        else if (state.team.data && state.team.underFriends && !state.team.underFriendsList && !state.team.underFriendsLoading) loadUnderFriends(false);
       }
       body.scrollTop = 0;
       updateBadge();
@@ -1094,17 +1095,11 @@
           cands = tEventCandidates(save, cap, zone.region, data, eng);
         }
       } catch (e) { return { error: '读取宝可梦失败：' + ((e && e.message) || e) }; }
-      // 已从游戏选队页读取到的好友借出宝可梦也并入候选，方便读取阵容/模拟/优化时直接使用；
-      // 已经当天被使用/超过同好友每日额度的借出宝可梦不加入候选。
-      const lendInfos = T.lendCands && typeof T.lendCands === 'object' ? Object.values(T.lendCands) : [];
-      if (lendInfos.length) {
-        const usage = tFriendLendUsage(save);
+      // 已读取到的好友借出宝可梦（选队页阵容/借出列表、配队页“好友助战”读取的可借列表）也并入候选。
+      {
         const have = new Set(cands.map(c => String(c.mon.uid)));
-        for (const info of lendInfos) {
-          const uid = String(info && info.uid != null ? info.uid : '');
-          if (!uid || usage.blocked(uid)) continue;
-          const c = tTeamLendCandidate(info, data, eng, cap);
-          if (c && !have.has(String(c.mon.uid))) { cands.push(c); have.add(String(c.mon.uid)); }
+        for (const c of tTeamLendExtraCands(T, save, data, eng, cap)) {
+          if (!have.has(String(c.mon.uid))) { cands.push(c); have.add(String(c.mon.uid)); }
         }
       }
       // 手动添加的“模拟用”宝可梦：只参与计算，不写入游戏存档。
@@ -1120,7 +1115,14 @@
     function tTeamPruneUnavailable(T, save, nowMs) {
       if (!T || !save || !T.data) return;
       const usage = tFriendLendUsage(save, nowMs);
-      const inCache = uid => !!(T.lendCands && Object.prototype.hasOwnProperty.call(T.lendCands, String(uid)));
+      const offerUids = new Set();
+      if (T.underFriends && Array.isArray(T.underFriendsList)) {
+        for (const fr of T.underFriendsList) {
+          if (!fr || fr.status !== 'accepted' || fr.uid == null) continue;
+          for (const b of (Array.isArray(fr.lend) ? fr.lend : [])) if (b && b.u != null) offerUids.add('f:' + String(fr.uid) + ':' + String(b.u));
+        }
+      }
+      const inCache = uid => !!(T.lendCands && Object.prototype.hasOwnProperty.call(T.lendCands, String(uid))) || offerUids.has(String(uid));
       const isBadUid = uid => {
         const u = String(uid == null ? '' : uid);
         if (!u.startsWith('f:')) return false;
@@ -1211,6 +1213,7 @@
         T.underFriendsNeedOpen = !!(res && res.needOpen);
       }
       if (state.open && state.tab === 'under') renderUnderBody(true);
+      else if (state.open && state.tab === 'team') renderTeamBody(true);
       return T.underFriendsList;
     }
     function loadTeamData() {
@@ -1221,8 +1224,10 @@
       else if (state.open && state.tab === 'under') renderUnderBody();
       tEnsureTeamData().then(() => {
         T.loading = false; T.data = TEAM_CORE.data; T.engine = TEAM_CORE.engine;
-        if (state.open && state.tab === 'team') renderTeamBody(true);
-        else if (state.open && state.tab === 'under') {
+        if (state.open && state.tab === 'team') {
+          renderTeamBody(true);
+          if (T.underFriends && !T.underFriendsList && !T.underFriendsLoading) loadUnderFriends(false);
+        } else if (state.open && state.tab === 'under') {
           renderUnderBody(true);
           if (T.underFriends && !T.underFriendsList && !T.underFriendsLoading) loadUnderFriends(false);
         }
@@ -1338,6 +1343,20 @@
         if (retry) retry.onclick = () => { T.error = ''; T.loading = false; TEAM_CORE.error = ''; loadTeamData(); };
         return;
       }
+      const frToggle = body.querySelector('.pct-team-friends');
+      if (frToggle) frToggle.addEventListener('change', () => {
+        T.underFriends = !!frToggle.checked;
+        tSaveUnderFriendPref(T.underFriends);
+        T.msg = '';
+        if (T.underFriends) {
+          if (T.underFriendsList && !T.underFriendsLoading) renderTeamBody(true);
+          else loadUnderFriends(false);
+        } else renderTeamBody(true);
+      });
+      const frRefresh = body.querySelector('[data-act="team-friends-refresh"]');
+      if (frRefresh) frRefresh.addEventListener('click', () => {
+        if (!T.busy && !T.underFriendsLoading) loadUnderFriends(true);
+      });
       const modeSel = body.querySelector('.pct-team-mode');
       if (modeSel) modeSel.addEventListener('change', () => {
         T.mode = modeSel.value;
@@ -5152,9 +5171,11 @@
   }
   /* ---------------- 推荐搜索（真实引擎 + 配对随机数） ---------------- */
   function tMakeBattleSeeds(tag, n) {
-    const rng = tBlocRng(tBlocHash(String(tag || 'seed')) || 1);
-    const out = [];
-    for (let i = 0; i < n; i++) out.push(1 + Math.floor(rng() * 2147483646));
+    // 注意：战斗随机数使用 Park-Miller 递推。如果这里再用同一条递推序列生成种子，
+    // 第 i 场战斗的随机序列恰好是第 i-1 场整体后移一次，几百场战斗高度相关、批次胜率失真。
+    // 因此每个种子按 tag + 序号单独哈希，保证各场对战相互独立。
+    const base = String(tag || 'seed'), out = [];
+    for (let i = 0; i < n; i++) out.push((tBlocHash(base + '#' + i) % 2147483647) || 1);
     return out;
   }
   function tSearchDriveSync(gen, onProgress) {
@@ -5232,7 +5253,8 @@
         sec.push({ key, status: s, chance });
       }
     }
-    const weight = { sleep: 1.35, freeze: 1.45, paralysis: 1.0, burn: .85, poison: .75, confusion: .65 };
+    // 睡眠/冰冻会让 Boss 整回合无法行动（也不涨怒气），实际价值远高于其触发概率本身，静态评分适当提高权重。
+    const weight = { sleep: 2.2, freeze: 2.4, paralysis: 1.2, burn: .9, poison: .8, confusion: .7 };
     let support = 0;
     for (const x of pure) support = Math.max(support, (weight[x.status] || .5) * x.chance * 1.6);
     for (const x of sec) support = Math.max(support, (weight[x.status] || .5) * x.chance * .5);
@@ -5255,28 +5277,25 @@
     const bossId = setup0.mon.id;
     const tagBase = (kind || 'legend') + ':' + (zone.id ?? 0) + ':' + tier + ':' + bossId;
     const evalTeam = (team, seeds) => {
-      if (!team.length) return { team, score: 0, wins: 0, n: seeds.length, winRate: 0, rounds: 200, dealt: 0 };
+      const n = seeds.length;
+      if (!team.length) return { team, score: 0, wins: 0, n, winRate: 0, rounds: 200, dealt: 0 };
       const setup = tLegendSetup(zone, tier, team, eng, data, save);
-      if (!setup) return { team, score: 0, wins: 0, n: seeds.length, winRate: 0, rounds: 200, dealt: 0 };
+      if (!setup) return { team, score: 0, wins: 0, n, winRate: 0, rounds: 200, dealt: 0 };
       let wins = 0, roundSum = 0, remainSum = 0;
-      for (let i = 0; i < seeds.length; i++) {
+      for (let i = 0; i < n; i++) {
         const r = eng.runOne(team, setup.setup, seeds[i]);
         if (r.win) { wins++; roundSum += r.rounds; }
         remainSum += r.bossMax ? r.bossHp / r.bossMax : 1;
       }
-      const n = seeds.length, wr = wins / n;
-      const rounds = wins ? roundSum / wins : 200;
-      const dealt = 1 - remainSum / n;
-      // 连续评分：小样本阶段压低单场好运的影响，大样本阶段以胜率为主、进度为辅
-      const winWeight = n >= 8 ? 2 : (n / 8) * .25;
-      const score = dealt + wr * winWeight + (wins ? (1 - Math.min(200, rounds) / 200) * .05 : 0);
+      const wr = wins / n, rounds = wins ? roundSum / wins : 200, dealt = 1 - remainSum / n;
+      const rb = wins ? (1 - Math.min(200, rounds) / 200) : 0;
+      // 小样本筛选阶段把胜率折算成权重更高的分数，避免单场随机波动和残血进度压过真实胜率；大样本以胜率为主
+      const score = n >= 10 ? wr * 2 + dealt + rb * .05 : wr * 4 + dealt + rb * .02;
       return { team, score, wins, n, winRate: wr, rounds, dealt };
     };
 
-    // 1) 计算候选静态数据与辅助能力，去重并建立池
+    // 1) 计算候选静态数据与辅助能力，去重并建立元信息
     const metaByUid = new Map();
-    const candByUid = new Map();
-    for (const c of list) candByUid.set(String(c.mon.uid), c);
     let bossStats = null;
     try {
       bossStats = eng.statsOf({ ...setup0.mon, foe: true, __mine: false, rank: setup0.mon.rank || 0, hpMult: setup0.setup?.hpMult || 1 });
@@ -5309,12 +5328,28 @@
       const hp = eng.maxHp(p) || 1;
       const spe = st.spe || 0;
       const bulk = hp * ((st.def || 0) + (st.spd || 0) + (st.hp || 0) * 0.01);
-      metaByUid.set(String(c.mon.uid), { c, uid: String(c.mon.uid), damage, spe, bulk, hp, pure: supp.pure, sec: supp.sec, support: supp.support });
+      // 抗打能力：按 Boss 对这只宝可梦的最强招式估算能被击中几次（属性免疫/抵抗会显著提高）
+      let wall = 1;
+      try {
+        const bossCalc = { ...setup0.mon, foe: true, __mine: false, rank: setup0.mon.rank || 0, elite: setup0.mon.elite, hpMult: setup0.setup?.hpMult || 1 };
+        const bossMv = eng.bestMoveAgainst(bossCalc, sp.types || []);
+        if (bossMv && bossMv.power > 0) {
+          const cat = bossMv.cat === 'spec' ? 'spa' : 'atk';
+          const atk = bst[cat] || 0, def = st[bossMv.cat === 'spec' ? 'spd' : 'def'] || 1;
+          const eff = eng.typeEff(bossMv.type, sp.types || []);
+          const stab = (setup0.mon.types || []).includes(bossMv.type) ? 1.5 : 1;
+          const lvB = Math.min(100, setup0.mon.level || 100);
+          const base = (2 * lvB / 5 + 2) * bossMv.power * atk / Math.max(1, def) / 50 + 2;
+          const hit = base * stab * Math.max(0, eff) * (bossMv.acc ?? 100) / 100 * weatherMul(bossMv);
+          wall = hit > 0 ? Math.min(30, hp / hit) : 30;
+        }
+      } catch (e) { wall = 1; }
+      metaByUid.set(String(c.mon.uid), { c, uid: String(c.mon.uid), damage, spe, bulk, hp, wall, pure: supp.pure, sec: supp.sec, support: supp.support });
     }
     const seenKey = new Set();
     const metaList = [];
     for (const m of [...metaByUid.values()].sort((a, b) => b.damage - a.damage || b.support - a.support || b.bulk - a.bulk)) {
-      // 超进化不能合并成同一个候选：不同超进化形态都要保留；精英/普通仍按原规则去重
+      // 超进化不同形态都保留；精英/普通仍按原规则去重
       const key = m.c.species.mega ? 'mega:' + m.c.mon.id : tEventSpeciesKey(m.c, !!tier);
       if (seenKey.has(key)) continue;
       seenKey.add(key);
@@ -5326,24 +5361,17 @@
     const secSupport = metaList.filter(m => !m.pure.length && m.sec.length).sort((a, b) => b.support - a.support || b.damage - a.damage);
     const bySpeed = [...metaList].sort((a, b) => b.spe - a.spe || b.damage - a.damage);
     const byBulk = [...metaList].sort((a, b) => b.bulk - a.bulk || b.damage - a.damage);
+    const byWall = [...metaList].sort((a, b) => b.wall - a.wall || b.damage - a.damage);
+    // 会睡眠/冰冻的辅助手按抗打能力排序（例如幽灵+恶的 Spiritomb，属性抗性能让它稳定站场睡觉）；
+    // 这类宝可梦伤害/纯辅助分不一定靠前，但实战常是过 Boss 的关键。
+    const sleepWall = metaList
+      .filter(m => m.pure.some(p => p.status === 'sleep' || p.status === 'freeze'))
+      .sort((a, b) => b.wall - a.wall || b.damage - a.damage);
+    const isMegaM = m => !!(m.c.species && m.c.species.mega);
+    const isLegM = m => !!tIsLegendary(m.c);
+    const isBorrowM = m => !!(m.c.borrowed || (m.c.mon && tIsBorrowedMon(m.c.mon)));
+
     const poolSet = new Set();
-    const addTop = (arr, n) => {
-      let added = 0;
-      for (const m of arr) {
-        if (added >= n) break;
-        if (poolSet.has(m)) continue;
-        poolSet.add(m); added++;
-      }
-    };
-    if (metaList.length > 180) {
-      // 候选很多时做宽口径预筛：真实输出前 110 + 辅助/速度/耐久各档 + 全部超进化/传说；后续仍对这批候选逐一真实模拟
-      addTop(byDamage, 110);
-      addTop(pureSupport, 20);
-      addTop(secSupport, 15);
-      addTop(bySpeed, 12);
-      addTop(byBulk, 12);
-      for (const m of metaList) if (m.c.species.mega || tIsLegendary(m.c)) poolSet.add(m);
-    }
     const collectUids = uids => {
       const out = [];
       for (const u of (uids || [])) {
@@ -5356,7 +5384,6 @@
     };
     const startCands = collectUids(startUids);
     const baselineCands = collectUids(baselineUids);
-    const searchPool = metaList.length > 180 ? [...poolSet] : [...new Set([...metaList, ...poolSet])];
     const canAdd = (team, m) => {
       if (!m || !m.c) return false;
       if (team.some(x => String(x.c.mon.uid) === m.uid)) return false;
@@ -5386,16 +5413,15 @@
     addStart(fillByDamage([]), 'static');
     {
       const s = [];
-      if (pureSupport.length) {
-        const m = pureSupport.find(x => canAdd(s, x));
-        if (m) s.push(m);
-      }
+      const m = pureSupport.find(x => canAdd(s, x));
+      if (m) s.push(m);
       if (s.length) addStart(fillByDamage(s), 'support');
     }
     if (bySpeed.length) addStart(fillByDamage([bySpeed[0]]), 'speed');
     if (byBulk.length) addStart(fillByDamage([byBulk[0]]), 'bulk');
+    if (byWall.length) addStart(fillByDamage([byWall[0]]), 'wall');
     if (!tier) {
-      const leg = byDamage.find(x => tIsLegendary(x.c));
+      const leg = byDamage.find(x => isLegM(x) && !isMegaM(x));
       if (leg) addStart(fillByDamage([leg]), 'legend');
     }
     if (startCands.length) {
@@ -5406,91 +5432,145 @@
     const starts = [...startMap.values()];
     if (!starts.length) return { team: [] };
     yield progress(2, '评估初始阵容…', true);
-    const startSeeds = tMakeBattleSeeds(tagBase + ':start', 32);
-    const startScored = [];
-    for (const s of starts) {
-      const res = evalTeam(s.map(m => m.c), startSeeds);
-      startScored.push({ team: s, res });
-    }
+    const startSeeds = tMakeBattleSeeds(tagBase + ':start', 12);
+    const tStartMs = Date.now();
+    const startScored = starts.map(s => ({ team: s, res: evalTeam(s.map(m => m.c), startSeeds) }));
+    const msPB = Math.max(0.15, (Date.now() - tStartMs) / Math.max(1, starts.length * startSeeds.length));
     startScored.sort((a, b) => b.res.score - a.res.score);
     const bestStart = startScored[0].team;
-    // 多起点：优先从静态输出最强合法阵容下降，剩余预算再尝试初始评分最高起点
+
+    // 2) 候选池：按角色（伤害/超进化/传说/辅助/速度/耐久/借出）交替取，避免大池被纯伤害候选占满，
+    //    再按实测单场耗时和剩余预算裁剪，保证有限预算内能完成多轮筛选与验证。
+    const borrowRanked = [...metaList].filter(isBorrowM).sort((a, b) => (b.damage + b.support * 20) - (a.damage + a.support * 20));
+    const roleLists = [
+      byWall.slice(0, 10),
+      sleepWall.slice(0, 4),
+      byDamage.filter(isMegaM).slice(0, 4),
+      byDamage.filter(m => !isMegaM(m) && (tier ? !isLegM(m) : true)).slice(0, 6),
+      pureSupport.slice(0, 3),
+      tier ? byDamage.filter(m => isLegM(m) && !isMegaM(m)).slice(0, 3) : [],
+      secSupport.slice(0, 2),
+      bySpeed.slice(0, 2),
+      byBulk.slice(0, 2),
+      borrowRanked.slice(0, 3)
+    ];
+    const poolOrder = [];
+    const poolSeen = new Set();
+    const pushPool = m => { if (m && !poolSeen.has(m)) { poolSeen.add(m); poolOrder.push(m); } };
+    for (const m of [...startCands, ...baselineCands]) pushPool(m);
+    for (const list of roleLists) for (const m of list) pushPool(m);
+    const smallPool = metaList.length <= 24;
+    const slow = msPB > 5;
+    const S = smallPool ? 2 : (slow ? 4 : 6);
+    const V = smallPool ? 16 : (slow ? 16 : 32);
+    const K = smallPool ? 4 : 2;
+    const optBudget = Math.max(400, budget * 0.78 - (Date.now() - t0));
+    const maxPool = smallPool ? poolOrder.length
+      : Math.max(20, Math.min(poolOrder.length, Math.min(34, Math.floor(optBudget * 0.5 / Math.max(0.05, msPB * S * size * 1.4)))));
+    const searchPool = poolOrder.slice(0, maxPool);
+    for (const m of [...startCands, ...baselineCands]) if (searchPool.indexOf(m) < 0) searchPool.push(m);
+
     const pathStarts = [];
-    if (starts[0]) pathStarts.push(starts[0]);
-    if (bestStart && (!pathStarts.length || uidKey(bestStart) !== uidKey(pathStarts[0]))) pathStarts.push(bestStart);
+    const addPath = t => { if (t && t.length === size && !pathStarts.some(x => uidKey(x) === uidKey(t))) pathStarts.push(t); };
+    addPath(bestStart);
+    for (const sc of startScored) { if (pathStarts.length >= 2) break; addPath(sc.team); }
+    if (baselineCands.length === size) addPath(baselineCands);
     const works = pathStarts.map(t => ({ team: t.slice() }));
     const lastSnap = new Map();
 
-    // 3) 全局坐标下降：小样本筛选 → 独立样本复核 → 二次确认，避免有限样本的假提升导致越换越差
-    const nPool = searchPool.length;
-    const small = nPool <= 24;
-    const passes = small
-      ? [{ S: 2, V: 48, K: 10 }, { S: 2, V: 48, K: 10 }]
-      : [{ S: 1, V: 32, K: 7 }, { S: 1, V: 24, K: 5 }, { S: 1, V: 20, K: 5 }];
-    const deadline = .94;
+    // 3) 全局坐标下降：小样本筛选 → 独立样本复核 → 二次确认
+    const deadline = 0.78;
     let lastPct = 2;
     const report = (pct, text, force) => {
       pct = Math.max(lastPct, Math.min(95, pct));
       lastPct = pct;
       return progress(pct, text, force);
     };
-    // 先完整优化静态最强起点，再按剩余预算尝试初始评分最高起点，保证 11 秒内主路径能完成两轮以上
     for (let wi = 0; wi < works.length; wi++) {
       const state = works[wi];
-      for (let pi = 0; pi < passes.length; pi++) {
+      for (let pi = 0; pi < 4; pi++) {
         if (timeUp(deadline)) break;
-        const ps = passes[pi];
+        if (pi > 0) lastSnap.set(wi, state.team.slice());
         let work = state.team;
-        if (pi > 0) lastSnap.set(wi, work.slice());
         let changedAny = false;
         for (let slot = 0; slot < work.length; slot++) {
           if (timeUp(deadline)) break;
           const others = work.filter((_, i) => i !== slot);
-          const sSeeds = tMakeBattleSeeds(tagBase + ':p' + pi + ':s:' + slot, ps.S);
+          const sSeeds = tMakeBattleSeeds(tagBase + ':p' + pi + ':s:' + slot, S);
+          const curS = evalTeam(work.map(x => x.c), sSeeds);
           const top = [];
           let nChecked = 0;
           for (const m of searchPool) {
             if (!canAdd(others, m)) continue;
+            if (work.some(x => x.uid === m.uid)) continue;
             if (timeUp(deadline)) break;
             const trial = others.slice();
             trial.splice(slot, 0, m);
             const res = evalTeam(trial.map(x => x.c), sSeeds);
             res.team = trial;
-            if (top.length < ps.K || res.score > top[top.length - 1].score) {
-              top.push(res);
-              top.sort((a, b) => b.score - a.score);
-              if (top.length > ps.K) top.pop();
+            if (res.score > curS.score + 1e-9) {
+              if (top.length < K || res.score > top[top.length - 1].score) {
+                top.push(res);
+                top.sort((a, b) => b.score - a.score);
+                if (top.length > K) top.pop();
+              }
             }
             nChecked++;
-            if (!(nChecked % 24)) yield report(3 + 88 * ((Date.now() - t0) / budget), '全局换人优化 第' + (pi + 1) + '轮 ' + (slot + 1) + '/' + work.length, false);
+            if (!(nChecked % 16)) yield report(3 + 76 * ((Date.now() - t0) / budget), '全局换人优化 第' + (pi + 1) + '轮 ' + (slot + 1) + '/' + work.length, false);
           }
           if (!top.length) continue;
-          const vSeeds = tMakeBattleSeeds(tagBase + ':p' + pi + ':v1:' + slot, ps.V);
+          const vSeeds = tMakeBattleSeeds(tagBase + ':p' + pi + ':v1:' + slot, V);
           const curV = evalTeam(work.map(x => x.c), vSeeds);
           let bestCand = null, bestRes = null;
           for (const t of top) {
+            if (timeUp(deadline)) break;
             const res = evalTeam(t.team.map(x => x.c), vSeeds);
-            if (res.score > curV.score + 1e-9 && (!bestRes || res.score > bestRes.score)) {
-              bestRes = res; bestCand = t.team;
-            }
+            if (res.score > curV.score + 1e-9 && (!bestRes || res.score > bestRes.score)) { bestRes = res; bestCand = t.team; }
           }
           if (bestCand) {
-            const cSeeds = tMakeBattleSeeds(tagBase + ':p' + pi + ':v2:' + slot, ps.V);
+            const cSeeds = tMakeBattleSeeds(tagBase + ':p' + pi + ':v2:' + slot, V);
             const a = evalTeam(work.map(x => x.c), cSeeds);
             const b = evalTeam(bestCand.map(x => x.c), cSeeds);
-            if (b.score > a.score + 1e-9) {
-              work = bestCand.slice();
-              changedAny = true;
-            }
+            if (b.score > a.score + 1e-9) { work = bestCand.slice(); changedAny = true; }
           }
-          yield report(3 + 88 * ((Date.now() - t0) / budget), '全局换人优化 第' + (pi + 1) + '轮 ' + (slot + 1) + '/' + work.length, false);
-          if (timeUp(deadline)) break;
+          yield report(3 + 76 * ((Date.now() - t0) / budget), '全局换人优化 第' + (pi + 1) + '轮 ' + (slot + 1) + '/' + work.length, false);
         }
         state.team = work;
         if (!changedAny) break;
       }
     }
-    // 4) 最终用独立大样本复核：优化结果、各轮快照、各起点、手动/当前阵容
+
+    // 4) 超进化占位专项检查：一队只能有一只超进化，逐槽小样本筛选容易被噪声挡住，用独立种子专门比较各超进化候选
+    for (let wi = 0; wi < works.length; wi++) {
+      if (timeUp(0.84)) break;
+      const state = works[wi];
+      const work = state.team;
+      const megaIdx = work.findIndex(m => isMegaM(m));
+      const megaCands = searchPool.filter(m => isMegaM(m) && !work.some(x => x.uid === m.uid));
+      if (megaIdx >= 0 && megaCands.length) {
+        const others = work.filter((_, i) => i !== megaIdx);
+        const xSeeds = tMakeBattleSeeds(tagBase + ':xm1:' + wi, Math.max(12, V));
+        const curX = evalTeam(work.map(x => x.c), xSeeds);
+        let bestX = null, bestXR = null;
+        for (const m of megaCands) {
+          if (timeUp(0.88)) break;
+          if (!canAdd(others, m)) continue;
+          const trial = others.slice();
+          trial.splice(megaIdx, 0, m);
+          const res = evalTeam(trial.map(x => x.c), xSeeds);
+          if (res.score > curX.score + 1e-9 && (!bestXR || res.score > bestXR.score)) { bestX = trial; bestXR = res; }
+        }
+        if (bestX) {
+          const cSeeds = tMakeBattleSeeds(tagBase + ':xm2:' + wi, Math.max(12, V));
+          const a = evalTeam(work.map(x => x.c), cSeeds);
+          const b = evalTeam(bestX.map(x => x.c), cSeeds);
+          if (b.score > a.score + 1e-9) state.team = bestX.slice();
+        }
+        yield report(88, '超进化占位检查…', false);
+      }
+    }
+
+    // 5) 最终用同一批独立大样本复核；时间紧张时按剩余预算收敛种子数
     const finalists = [];
     const addFinal = team => {
       if (!team || team.length !== size || !team.every(m => m && m.c)) return;
@@ -5503,17 +5583,22 @@
     if (startCands.length === size) addFinal(startCands);
     if (baselineCands.length === size) addFinal(baselineCands);
     for (const t of lastSnap.values()) addFinal(t);
-    let bestTeam = works[0].team;
-    const sFinal = tMakeBattleSeeds(tagBase + ':final', 100);
-    let bestFinalRes = null;
+    const remainMs = Math.max(0, budget * 0.97 - (Date.now() - t0));
+    const fSeedsN = Math.max(24, Math.min(100, Math.floor(remainMs / (msPB * 1.25 * Math.max(1, finalists.length)))));
+    const sFinal = tMakeBattleSeeds(tagBase + ':final', fSeedsN);
+    let bestTeam = works[0].team, bestAdj = -Infinity;
+    const baseKey = baselineCands.length === size ? uidKey(baselineCands) : '';
+    const startKey = startCands.length === size ? uidKey(startCands) : '';
     for (const t of finalists) {
       const res = evalTeam(t.map(m => m.c), sFinal);
-      if (!bestFinalRes || res.score > bestFinalRes.score) { bestFinalRes = res; bestTeam = t; }
+      const key = uidKey(t);
+      // 基准/当前阵容带小幅保护分，避免被小样本噪声下的“略好”解替换
+      const adj = res.score + ((key && (key === baseKey || key === startKey)) ? 0.03 : 0);
+      if (adj > bestAdj) { bestAdj = adj; bestTeam = t; }
     }
     yield progress(99, '整理结果…', true);
     return { team: bestTeam.map(m => m.c) };
   }
-
   function tSearchLegendTeam(cands, zone, tier, eng, data, preset = 'balanced', size = 6, save = null, opts = null) {
     const o = opts || {};
     const gen = tBattleSearchGen({
@@ -6308,6 +6393,31 @@
     const hp = eng.maxHp(proj);
     return { mon, base: proj, proj, species: sp, hp, hpCur: hp, actualLevel, needTrain: false, awayNote: '',
       borrowed: true, friendUid: info.friendUid, friendName: info.friendName || '' };
+  }
+  // 配队页“好友助战”开启时：把从游戏选队窗口“好友借出的”标签读取到的可借列表，
+  // 以及从阵容页读取到的好友借出宝可梦，合并为当前难度的借用候选（过滤当天已用/同好友额度已满）。
+  function tTeamLendExtraCands(T, save, data, eng, cap) {
+    const usage = tFriendLendUsage(save);
+    const out = [], seen = new Set();
+    const push = info => {
+      if (!info) return;
+      const uid = String(info.uid != null ? info.uid : '');
+      if (!uid || seen.has(uid) || usage.blocked(uid)) return;
+      const c = tTeamLendCandidate(info, data, eng, cap);
+      if (c) { out.push(c); seen.add(uid); }
+    };
+    if (T.lendCands && typeof T.lendCands === 'object') for (const info of Object.values(T.lendCands)) push(info);
+    if (T.underFriends && Array.isArray(T.underFriendsList)) {
+      for (const fr of T.underFriendsList) {
+        if (!fr || fr.status !== 'accepted' || fr.uid == null) continue;
+        const fname = tFriendBaseName(fr);
+        for (const b of (Array.isArray(fr.lend) ? fr.lend : [])) {
+          if (!b || b.id == null || b.u == null) continue;
+          push({ uid: 'f:' + String(fr.uid) + ':' + String(b.u), friendUid: fr.uid, u: b.u, id: b.id, level: b.level, shiny: b.shiny, rank: b.rank, friendName: fname });
+        }
+      }
+    }
+    return out;
   }
   function tUnderSpeciesRegion(data, id) {
     const sp = data && data.species && data.species[id];
@@ -8455,19 +8565,31 @@
       } catch (e) {}
     }
     const candMap = new Map(cands.map(c => [c.mon.uid, c]));
-    if (T.lendCands && typeof T.lendCands === 'object') {
-      const usage = tFriendLendUsage(save);
-      for (const info of Object.values(T.lendCands)) {
-        const uid = String(info && info.uid != null ? info.uid : '');
-        if (!uid || usage.blocked(uid)) continue;
-        const lc = tTeamLendCandidate(info, data, eng, cap);
-        if (lc && !candMap.has(String(lc.mon.uid))) candMap.set(String(lc.mon.uid), lc);
+    let lendCandCount = 0;
+    if (save) {
+      for (const lc of tTeamLendExtraCands(T, save, data, eng, cap)) {
+        const key = String(lc.mon.uid);
+        if (!candMap.has(key)) { candMap.set(key, lc); cands.push(lc); }
+        lendCandCount++;
       }
     }
     for (const spec of Object.values(T.virtual || {})) {
       const vc = tManualCandidate(spec, data, eng, cap);
       if (vc && !candMap.has(String(vc.mon.uid))) { candMap.set(String(vc.mon.uid), vc); cands.push(vc); }
     }
+    let friendStatus = '';
+    if (!T.underFriends) friendStatus = '<span class="pct-sub">关闭：仅使用自己的宝可梦</span>';
+    else if (T.underFriendsLoading) friendStatus = '<span class="pct-sub">正在读取好友可借列表…</span>';
+    else if (T.underFriendsError) friendStatus = '<span class="' + (T.underFriendsNeedOpen ? 'pct-sub' : 'pct-under-friends-err') + '">'
+      + (T.underFriendsNeedOpen ? '' : '读取失败：') + esc(T.underFriendsError) + '</span>';
+    else if (Array.isArray(T.underFriendsList)) {
+      const accepted = T.underFriendsList.filter(f => f && f.status === 'accepted');
+      const offers = accepted.reduce((s, f) => s + (Array.isArray(f.lend) ? f.lend.length : 0), 0);
+      friendStatus = '<span class="pct-sub">好友 ' + accepted.length + ' 位 · 可借 ' + offers + ' 只 · 已并入候选 ' + lendCandCount + ' 只'
+        + (T.underFriendsLocked ? ' · 另有 ' + T.underFriendsLocked + ' 只锁定/今日已借' : '')
+        + (T.underFriendsAt ? ' · 更新于 ' + tUnderTimeText(T.underFriendsAt) : '') + '</span>';
+    } else if (lendCandCount) friendStatus = '<span class="pct-sub">已从选队页读取到 ' + lendCandCount + ' 只好友借出宝可梦</span>';
+    else friendStatus = '<span class="pct-sub">请打开游戏选队窗口的“好友借出的”标签，然后点“读取好友借出”</span>';
     const customInfos = T.custom.map(uid => candMap.get(String(uid)) ? tCandInfo(candMap.get(String(uid)), data) : tMonInfoByUid(uid, save, data)).filter(Boolean);
 
     let meta;
@@ -8500,6 +8622,11 @@
     }
     h += '<div class="pct-team-meta">' + meta + '</div>';
     if (T.msg) h += '<div class="pct-team-msg">' + esc(T.msg) + '</div>';
+    h += '<div class="pct-team-row" style="flex-wrap:wrap">'
+      + '<label class="pct-under-friends-label"><input type="checkbox" class="pct-team-friends"' + (T.underFriends ? ' checked' : '') + (T.busy ? ' disabled' : '') + '> 好友助战</label>'
+      + '<button class="pct-small-btn" type="button" data-act="team-friends-refresh"' + ((T.busy || T.underFriendsLoading || !T.underFriends) ? ' disabled' : '') + '>'
+      + (T.underFriendsLoading ? '读取中…' : '读取好友借出') + '</button>'
+      + friendStatus + '</div>';
 
     h += '<div class="pct-sec"><b>推荐阵容</b><span>自动挑选一支队伍</span></div>';
     h += '<div class="pct-team-row"><button class="pct-btn primary" type="button" data-act="team-recommend"' + (T.busy ? ' disabled' : '') + '>' + (T.busyKind === 'recommend' ? '计算中…' : '推荐一个阵容') + '</button>'
@@ -8611,7 +8738,7 @@
       tLoadUnderResult, tSaveUnderResult, tUnderSlimResult, tUnderSlotInfo, tUnderSlotTime, tUnderRemainText,
       tIsMegaCandidate, tUnderTeamMegaOk, tUnderTeamOk,
       T_UNDER_FRIEND_PREF_KEY, T_FRIENDS_FALLBACK, T_FRIEND_CLOUD_FALLBACK,
-      tLoadUnderFriendPref, tSaveUnderFriendPref, tJwtPayload, tFriendAuthInfo, tReadFriendSession, tFetchFriendList, tReadOpenFriendLend, tReadPickerLendInfos, tTeamLendCandidate,
+      tLoadUnderFriendPref, tSaveUnderFriendPref, tJwtPayload, tFriendAuthInfo, tReadFriendSession, tFetchFriendList, tReadOpenFriendLend, tReadPickerLendInfos, tTeamLendCandidate, tTeamLendExtraCands,
       tFriendBaseName, tFriendPoints, tFriendLootLevel, tFriendLootBonus,
       tUnderSpeciesRegion, tUnderFriendCandidates, tUnderAllCandidates, tIsBorrowedCandidate, tUnderTeamBorrowOk, tFriendLendUsage
     };
