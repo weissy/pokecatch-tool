@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.12.24
+// @version      0.12.25
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。
@@ -21,7 +21,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.12.24';
+  const TOOL_VERSION = '0.12.25';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
     SHINY_MOOD: [[0.15, 0.3, 0.6], [0.6, 1, 1], [0.2, 2, 1.6], [0.05, 3, 2.5]],
@@ -423,9 +423,9 @@
   function parisWeekday(ms) {
     return new Date(parisDate(ms) + 'T12:00:00Z').getUTCDay();
   }
-  const parisHourFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', hour: '2-digit', hourCycle: 'h23' });
-  function parisIsNight(ms) {
-    const h = Number(parisHourFmt.format(new Date(ms)));
+  // 与游戏 DAYTIME 一致：按设备本地时间，白天 08:00–20:00，夜晚 20:00–08:00。
+  function localIsNight(ms) {
+    const h = new Date(ms == null ? Date.now() : ms).getHours();
     return h >= 20 || h < 8;
   }
   // 传说区开放时段提示（只提示，不阻止模拟）
@@ -434,13 +434,13 @@
     const now = ms == null ? Date.now() : ms;
     const parts = [];
     if (zone.when === 'day' || zone.when === 'night') {
-      const nightNow = parisIsNight(now);
+      const nightNow = localIsNight(now);
       const openNow = zone.when === 'night' ? nightNow : !nightNow;
-      parts.push((zone.when === 'night' ? '仅夜晚开放（巴黎 20:00–08:00）' : '仅白天开放（巴黎 08:00–20:00）')
+      parts.push((zone.when === 'night' ? '仅夜晚开放（本地 20:00–08:00）' : '仅白天开放（本地 08:00–20:00）')
         + (openNow ? ' · 当前开放' : ' · 当前未开放（仍可模拟）'));
     }
-    if (zone.moon === 'full') parts.push('仅满月时开放（仍可模拟）');
-    else if (zone.moon === 'new') parts.push('仅新月时开放（仍可模拟）');
+    if (zone.moon === 'full') parts.push('仅夜间满月时开放（仍可模拟）');
+    else if (zone.moon === 'new') parts.push('仅夜间新月时开放（仍可模拟）');
     return parts.join(' · ');
   }
   function nextParisMidnight(ms) {
@@ -5060,10 +5060,16 @@
     // 与游戏一致：区域自带 weatherDamage 时优先使用（如超级超梦 X/Y 的精神场域、超级蒂安希的沙暴），
     // 否则回退到天气类型表（天气超级团体战等只有天气键、没有区域覆盖的场景）。
     const weatherDamage = zone.weatherDamage || weatherType?.damage || null;
-    const night = parisIsNight(Date.now());
     const zoneData = data.legends?.zones?.find(z => z.id === zone.id)
       || (data.legends?.roamZones || []).find(z => z.id === zone.id)
       || (data.legends?.megaZones || []).find(z => z.id === zone.id) || null;
+    // 与游戏夜晚加成规则一致（WEATHER.nightHere）：
+    // - 传说区区域自带 night 标记、when==='night' 或 moon（满月/新月）时，该区域战斗始终享受夜晚加成（不论当前本地时间）；
+    // - 其他传说区 / 超级团体战 / 天气战 / 世界 Boss 战斗不享受夜晚加成；
+    // - 仅未捕获游走传说的野生遭遇按设备本地时间判夜。
+    let night = false;
+    if (isRoamWild) night = localIsNight(Date.now());
+    else if (zoneData && (zoneData.night || zoneData.when === 'night' || zoneData.moon)) night = true;
     const setup = {
       kind: (isWeather || isRoamWild) ? 'wild' : 'static',
       zoneId: (isWeather || isRoamWild) ? null : zone.id,
@@ -8782,7 +8788,7 @@
   try {
     window.__pctoolCore = {
       chance, raidActiveAt, nextRaidWindow, readSave, kalosDone, megaFound, gemOwned, megaInMons,
-      weeklyBossInfo, bossForWeekKey, tLegendOpenHint, parisIsNight, parseChapters, tZoneOptionsHtml, buildMapState, STONE_RAIDS, LEGEND_MEGA, WILD_DROPS, SPOT_DROPS,
+      weeklyBossInfo, bossForWeekKey, tLegendOpenHint, localIsNight, parseChapters, tZoneOptionsHtml, buildMapState, STONE_RAIDS, LEGEND_MEGA, WILD_DROPS, SPOT_DROPS,
       weekKeyOf, nextReset, renderMapHtml, T_WORLD_TRADE_FALLBACK, T_MARKET_LABELS, T_MARKET_SHORT,
       tMarketCfg, tExtractWorldTrade, tMarketHash, tMarketRng, tMarketMoodLevel, tMarketDayHours,
       tMarketLabel, tMarketShort, marketCardHtml,
