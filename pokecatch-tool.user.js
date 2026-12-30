@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.12.25
+// @version      0.12.26
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。
@@ -21,7 +21,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.12.25';
+  const TOOL_VERSION = '0.12.26';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
     SHINY_MOOD: [[0.15, 0.3, 0.6], [0.6, 1, 1], [0.2, 2, 1.6], [0.05, 3, 2.5]],
@@ -962,7 +962,644 @@
 #pctool-root .pct-btn.primary{background:#ffcb05;border-color:#ffcb05;color:#1d1f27;font-weight:700}
 #pctool-root .pct-btn.primary:hover{background:#ffd83a;color:#1d1f27}
 #pctool-root .pct-btn:disabled{opacity:.55;cursor:default}
+#pctool-root .pct-lv-top{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+#pctool-root .pct-lv-field{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#9aa0b4;flex:1 1 140px;min-width:0}
+#pctool-root .pct-lv-field>span{flex:0 0 auto}
+#pctool-root .pct-lv-select,#pctool-root .pct-lv-input{flex:1 1 auto;min-width:0;width:100%;background:#151924;border:1px solid #2c3143;border-radius:6px;color:#e8eaf2;font-size:11px;padding:4px 6px}
+#pctool-root .pct-lv-input{flex:0 0 58px;width:58px;text-align:center}
+#pctool-root .pct-lv-select:focus,#pctool-root .pct-lv-input:focus{outline:none;border-color:#ffcb05}
+#pctool-root .pct-lv-wrap{overflow-x:auto;border:1px solid #2c3143;border-radius:8px;background:#1a1e2b}
+#pctool-root .pct-lv-table{width:100%;border-collapse:collapse;font-size:11px}
+#pctool-root .pct-lv-table th,#pctool-root .pct-lv-table td{padding:5px 6px;border-bottom:1px solid #262b3b;text-align:right;white-space:nowrap}
+#pctool-root .pct-lv-table th:first-child,#pctool-root .pct-lv-table td:first-child{text-align:left;white-space:normal;min-width:120px}
+#pctool-root .pct-lv-table thead th{color:#9aa0b4;font-weight:600;background:#151924}
+#pctool-root .pct-lv-table th.on{color:#ffcb05}
+#pctool-root .pct-lv-table td.on{background:#252316;color:#ffe08a;font-weight:600}
+#pctool-root .pct-lv-table tr.cur td:first-child{color:#ffcb05}
+#pctool-root .pct-lv-table tr.sel td{background-color:#20263a}
+#pctool-root .pct-lv-table tr:last-child td{border-bottom:0}
+#pctool-root .pct-lv-sub{font-size:10px;color:#7f869e;margin-top:1px}
+#pctool-root .pct-lv-tag{display:inline-block;font-size:9.5px;line-height:1.4;padding:0 4px;border-radius:4px;background:#3d3320;color:#ffd27d;vertical-align:1px}
+#pctool-root .pct-lv-tag.buddy{background:#203a3d;color:#8fe3e9}
+#pctool-root .pct-lv-team{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
+#pctool-root .pct-lv-mon{background:#1d2130;border:1px solid #2c3143;border-radius:8px;padding:7px 8px}
+#pctool-root .pct-lv-mon-head{font-size:12px;color:#e8eaf2;margin-bottom:4px}
+#pctool-root .pct-lv-mon-head b{color:#ffcb05}
+#pctool-root .pct-lv-line{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:#9aa0b4;line-height:1.65}
+#pctool-root .pct-lv-line b{color:#e8eaf2;font-weight:600}
+#pctool-root .pct-lv-actions{margin-top:8px;display:flex}
 `;
+
+  /* ================================================================== *
+   * 练级效率与队伍升级估算
+   * 规则与常量均从游戏脚本中解析（与游戏公式保持一致），解析失败时使用默认值。
+   * ================================================================== */
+  const T_LEVEL_REGION_ZH = { kanto: '关都', johto: '城都', hoenn: '丰缘', sinnoh: '神奥', unova: '合众', kalos: '卡洛斯' };
+  const T_LEVEL_MODE_ZH = { battle: '在线·战斗页', other: '在线·非战斗页', offline: '离线' };
+  const T_LEVEL_MODE_ORDER = ['battle', 'other', 'offline'];
+  const T_LEVEL_STATE_KEY = 'pctool-level-state-v1';
+  const T_LEVEL_DEFAULTS = {
+    stepMs: 650, actionMs: 2800, offlineStepMs: 1120, offlineMaxMs: 8 * 3600 * 1000,
+    speeds: [1, 4], speedPace: { 4: 2.5 },
+    pace: { firstMin: 10, lastMin: 400, chapters: 14 },
+    xpLow: { BELOW: 10, MAX: 3 }, winsPerLevel: 15, xpBaseRef: 60, xpGrowthFrom: 10, xpScale: 3,
+    xpGrowthExtra: 1, regionXp: { johto: 1.25, hoenn: 1.25, sinnoh: 1.35, unova: 1.35, kalos: 1.35 },
+    activeBonus: 1.1, buddyMult: 1.3, offlineMult: 1, maxLevel: 100,
+    leagueTrainers: { below: [6, 5, 4, 3], sizes: [2, 2, 3, 3], xp: { kanto: 2.4, johto: 2.2, hoenn: 2, sinnoh: 2, unova: 2, kalos: 2 } },
+    gymTrainers: { counts: [1, 2, 2, 3], below: [4, 2, 2] },
+    rankMax: 5, rankXp: 1.5
+  };
+  const T_LEVEL_CORE = { data: null, src: '', loading: null, error: '' };
+
+  function tLevelNum(src, key, fallback) {
+    const re = new RegExp('\\b' + key + '\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)');
+    const m = re.exec(src || '');
+    return m ? Number(m[1]) : fallback;
+  }
+  function tLevelLit(src, key, fallback) {
+    try {
+      const re = new RegExp('(?:^|[^\\w$.])' + key + '\\s*:');
+      const m = re.exec(src || '');
+      if (!m) return fallback;
+      const colon = m.index + m[0].lastIndexOf(':');
+      let at = colon + 1;
+      while (/\s/.test(src[at])) at++;
+      if (src[at] !== '{' && src[at] !== '[') return fallback;
+      const v = tEvalLit(tLiteralAt(src, at), {});
+      return v == null ? fallback : v;
+    } catch (e) { return fallback; }
+  }
+  function tLevelTimeRatio(cfg) {
+    const p = cfg.pace || T_LEVEL_DEFAULTS.pace;
+    const n = Math.max(1, +p.chapters || 14);
+    return Math.pow((+p.lastMin || 400) / (+p.firstMin || 10), 1 / (n - 1));
+  }
+  function tLevelExtractConfig(src) {
+    const pace = tLevelLit(src, 'PACE', T_LEVEL_DEFAULTS.pace);
+    const xpLow = tLevelLit(src, 'XP_LOW', T_LEVEL_DEFAULTS.xpLow);
+    const regionXp = tLevelLit(src, 'REGION_XP', T_LEVEL_DEFAULTS.regionXp);
+    const league = tLevelLit(src, 'LEAGUE_TRAINERS', T_LEVEL_DEFAULTS.leagueTrainers);
+    const gym = tLevelLit(src, 'GYM_TRAINERS', T_LEVEL_DEFAULTS.gymTrainers);
+    const speeds = tLevelLit(src, 'SPEEDS', T_LEVEL_DEFAULTS.speeds);
+    const speedPace = tLevelLit(src, 'SPEED_PACE', T_LEVEL_DEFAULTS.speedPace);
+    let rankMax = T_LEVEL_DEFAULTS.rankMax, rankXp = T_LEVEL_DEFAULTS.rankXp;
+    try {
+      const at = src.indexOf('UNDERGROUND:{');
+      if (at >= 0) {
+        const sub = src.slice(at, at + 3000);
+        const a = /RANK_MAX\s*:\s*([0-9.]+)/.exec(sub);
+        const b = /RANK_XP\s*:\s*([0-9.]+)/.exec(sub);
+        if (a) rankMax = Number(a[1]);
+        if (b) rankXp = Number(b[1]);
+      }
+    } catch (e) {}
+    const offlineExpr = /OFFLINE_MAX_MS\s*:\s*([^,}]+)/.exec(src || '');
+    let offlineMaxMs = T_LEVEL_DEFAULTS.offlineMaxMs;
+    if (offlineExpr) {
+      const nums = offlineExpr[1].match(/[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?/gi) || [];
+      if (nums.length) {
+        const product = nums.map(Number).reduce((a, b) => a * b, 1);
+        if (isFinite(product) && product > 0) offlineMaxMs = product;
+      }
+    }
+    return {
+      stepMs: tLevelNum(src, 'STEP_MS', T_LEVEL_DEFAULTS.stepMs),
+      captureStepMs: tLevelNum(src, 'CAPTURE_STEP_MS', 0),
+      actionMs: tLevelNum(src, 'ACTION_MS', T_LEVEL_DEFAULTS.actionMs),
+      offlineStepMs: tLevelNum(src, 'OFFLINE_STEP_MS', T_LEVEL_DEFAULTS.offlineStepMs),
+      offlineMaxMs,
+      speeds: Array.isArray(speeds) ? speeds.map(Number) : T_LEVEL_DEFAULTS.speeds.slice(),
+      speedPace: speedPace && typeof speedPace === 'object' ? speedPace : T_LEVEL_DEFAULTS.speedPace,
+      pace, xpLow: xpLow || T_LEVEL_DEFAULTS.xpLow,
+      winsPerLevel: tLevelNum(src, 'XP_WINS_PER_LEVEL', T_LEVEL_DEFAULTS.winsPerLevel),
+      xpBaseRef: tLevelNum(src, 'XP_BASE_REF', T_LEVEL_DEFAULTS.xpBaseRef),
+      xpGrowthFrom: tLevelNum(src, 'XP_GROWTH_FROM', T_LEVEL_DEFAULTS.xpGrowthFrom),
+      xpScale: tLevelNum(src, 'XP_SCALE', T_LEVEL_DEFAULTS.xpScale),
+      xpGrowthExtra: tLevelNum(src, 'XP_GROWTH_EXTRA', T_LEVEL_DEFAULTS.xpGrowthExtra),
+      regionXp: regionXp && typeof regionXp === 'object' ? regionXp : T_LEVEL_DEFAULTS.regionXp,
+      activeBonus: tLevelNum(src, 'XP_ACTIVE_BONUS', T_LEVEL_DEFAULTS.activeBonus),
+      buddyMult: tLevelNum(src, 'BUDDY_XP_MULT', T_LEVEL_DEFAULTS.buddyMult),
+      offlineMult: tLevelNum(src, 'OFFLINE_XP_MULT', T_LEVEL_DEFAULTS.offlineMult),
+      maxLevel: tLevelNum(src, 'MAX_LEVEL', T_LEVEL_DEFAULTS.maxLevel),
+      leagueTrainers: league && typeof league === 'object' ? league : T_LEVEL_DEFAULTS.leagueTrainers,
+      gymTrainers: gym && typeof gym === 'object' ? gym : T_LEVEL_DEFAULTS.gymTrainers,
+      rankMax, rankXp
+    };
+  }
+  function tLevelGroupKeyOf(group) {
+    return group.type === 'league' ? 'league:' + group.region : group.type === 'cave' ? 'cave:unova' : 'chapter:' + group.chapters[0];
+  }
+  function tLevelBuildGroups(chapters) {
+    const groups = [];
+    const regions = [];
+    for (let i = 0; i < chapters.length; i++) {
+      const reg = chapters[i].reg || 'kanto';
+      if (!regions.includes(reg)) regions.push(reg);
+    }
+    for (const reg of regions) {
+      const idxs = [];
+      for (let i = 0; i < chapters.length; i++) if ((chapters[i].reg || 'kanto') === reg && chapters[i].league) idxs.push(i);
+      if (idxs.length) {
+        const g = { type: 'league', region: reg, chapters: idxs, first: idxs[0], label: (T_LEVEL_REGION_ZH[reg] || reg) + '联盟' };
+        g.key = tLevelGroupKeyOf(g);
+        groups.push(g);
+      }
+    }
+    for (let i = 0; i < chapters.length; i++) {
+      const ch = chapters[i];
+      if (/Grotte Cyclop/i.test(String(ch.name || '')) || ((ch.reg || 'kanto') === 'unova' && Array.isArray(ch.lv) && ch.lv[0] === 90 && ch.lv[1] === 99 && !ch.league)) {
+        const g = { type: 'cave', region: ch.reg || 'unova', chapters: [i], first: i, label: '巨人洞窟' };
+        g.key = tLevelGroupKeyOf(g);
+        groups.push(g);
+        break;
+      }
+    }
+    groups.sort((a, b) => a.first - b.first);
+    return groups;
+  }
+  function tParseLevelGame(src) {
+    if (!src || typeof src !== 'string') throw new Error('缺少游戏脚本内容');
+    const ci = src.indexOf('CHAPTERS:[');
+    if (ci < 0) throw new Error('未找到章节数据');
+    const chLit = tLiteralAt(src, ci + 'CHAPTERS:['.length - 1).replace(/\.\.\.t\.UNOWN\.ids/g, '201');
+    // 章节数据里的掉落图标等字段引用了 bundle 内的变量（例如 jl/Bl）；沙盒求值会把这些未知变量当占位值，只取章节结构。
+    const chapters = tEvalSandbox(chLit, {});
+    if (!Array.isArray(chapters) || !chapters.length) throw new Error('章节数据为空');
+    let regions = [];
+    const ri = src.indexOf('REGIONS:[{key:');
+    try { if (ri >= 0) regions = tEvalLit(tLiteralAt(src, ri + 'REGIONS:['.length - 1), []); } catch (e) {}
+    if (!Array.isArray(regions)) regions = [];
+    let baseExp = {};
+    try {
+      const bm = /\.BASE_EXP\s*=\s*\{/.exec(src) || /(?:^|[^\w$.])BASE_EXP\s*=\s*\{/.exec(src);
+      if (bm) baseExp = tEvalLit(tLiteralAt(src, src.indexOf('{', bm.index)), {});
+    } catch (e) {}
+    if (!baseExp || typeof baseExp !== 'object') baseExp = {};
+    const areaIds = new Set();
+    for (const ch of chapters) {
+      for (const st of (ch.steps || [])) {
+        if (Array.isArray(st.areas)) for (const a of st.areas) areaIds.add(String(a));
+      }
+    }
+    const areaPools = {};
+    if (areaIds.size) {
+      const re = /["']([A-Za-z0-9:_-]+)["']\s*:\s*\[\[/g;
+      let m;
+      while ((m = re.exec(src))) {
+        if (!areaIds.has(m[1])) continue;
+        const at = src.indexOf('[[', m.index + m[0].length - 2);
+        try {
+          const arr = tEvalLit(tLiteralAt(src, at), []);
+          if (Array.isArray(arr)) areaPools[m[1]] = arr;
+        } catch (e) {}
+      }
+    }
+    const cfg = tLevelExtractConfig(src);
+    const groups = tLevelBuildGroups(chapters);
+    return { chapters, regions, baseExp, areaPools, cfg, groups, chapterRatio: tLevelTimeRatio(cfg) };
+  }
+  function tLevelNeed(game, lv, rank, activeRegion) {
+    const cfg = game.cfg;
+    const level = Math.max(1, Math.round(+lv || 1));
+    const r = Math.max(0, Math.min(cfg.rankMax, Math.round(+rank || 0)));
+    const base = Math.floor(0.8 * Math.pow(level, 2.4) + 10);
+    let g = 1;
+    const allRegions = game.regions || [];
+    const firstAce = allRegions[0] && Array.isArray(allRegions[0].ace) ? +allRegions[0].ace[1] : 8;
+    const steps = [{ from: cfg.xpGrowthFrom, step: firstAce || 8 }];
+    for (const reg of allRegions) {
+      if (reg && reg.base != null && reg.ace) steps.push({ from: +reg.base, step: +reg.ace[1] || 8 });
+    }
+    steps.sort((a, b) => a.from - b.from);
+    for (let i = 0; i < steps.length; i++) {
+      const seg = steps[i];
+      const hi = Math.min(level, i + 1 < steps.length ? steps[i + 1].from : Infinity);
+      if (hi > seg.from) {
+        g *= Math.pow(game.chapterRatio, (hi - seg.from) / (seg.step || 8)) * Math.pow(cfg.xpGrowthExtra, hi - seg.from);
+      }
+    }
+    const regionXp = (cfg.regionXp && (+cfg.regionXp[activeRegion] || 1)) || 1;
+    return Math.floor(base * g * cfg.xpScale * regionXp * Math.pow(cfg.rankXp, r));
+  }
+  function tLevelKillXp(game, enemyLv, baseExp, isTrainer, leagueMult) {
+    const cfg = game.cfg;
+    const lv = Math.max(1, Math.round(+enemyLv || 1));
+    const xl = cfg.xpLow;
+    const below = +xl.BELOW || 10, maxLow = +xl.MAX || 3;
+    let low = 1;
+    if (lv < below) low = 1 + (maxLow - 1) * Math.min(1, (below - lv) / Math.max(1, below - 2));
+    const base = (baseExp > 0 ? baseExp : (45 + 0.8 * lv));
+    const baseRef = cfg.xpBaseRef || 60;
+    return low * (Math.floor(0.8 * Math.pow(lv, 2.4) + 10) / (cfg.winsPerLevel || 15)) * Math.sqrt(base / baseRef) * (isTrainer ? 1.5 : 1) * (leagueMult || 1);
+  }
+  function tLevelAceOf(game, chIdx) {
+    const chapters = game.chapters;
+    const ch = chapters[chIdx];
+    if (!ch) return 5;
+    if (ch.ace != null) return +ch.ace;
+    const reg = ch.reg || 'kanto';
+    const region = (game.regions || []).find(r => r.key === reg) || {};
+    const ace = Array.isArray(region.ace) ? region.ace : [14, 8];
+    let prior = 0;
+    for (let i = 0; i < chIdx; i++) {
+      if ((chapters[i].reg || 'kanto') === reg && chapters[i].ace == null && chapters[i].base == null) prior++;
+    }
+    return (+ace[0] || 14) + (+ace[1] || 8) * prior + (+ch.aceUp || 0);
+  }
+  function tLevelFirstChapterOf(chapters, chIdx) {
+    const reg = chapters[chIdx]?.reg || 'kanto';
+    for (let i = 0; i < chapters.length; i++) if ((chapters[i].reg || 'kanto') === reg) return i;
+    return 0;
+  }
+  function tLevelBandOf(game, chIdx) {
+    const chapters = game.chapters;
+    const ch = chapters[chIdx];
+    if (!ch) return [1, 2];
+    if (Array.isArray(ch.lv)) return [+ch.lv[0], +ch.lv[1]];
+    const first = tLevelFirstChapterOf(chapters, chIdx);
+    const ace = tLevelAceOf(game, chIdx);
+    const prevAce = chIdx > first ? tLevelAceOf(game, chIdx - 1) : null;
+    const reg = ch.reg || 'kanto';
+    const region = (game.regions || []).find(r => r.key === reg) || {};
+    const lo = prevAce != null ? prevAce : ((+region.base || 0) + 2);
+    return [lo, Math.max(lo + 1, ace - 1)];
+  }
+  function tLevelRouteBand(game, chIdx, idx, n) {
+    const band = tLevelBandOf(game, chIdx);
+    const W = band[0], G = band[1], count = Math.max(1, n);
+    const Y = (G - W) / count;
+    const lo = Math.round(W + Y * idx);
+    const hi = Math.round(W + Y * (idx + 1));
+    return [lo, Math.max(lo + 1, hi)];
+  }
+  function tLevelSpeed(raw, cfg) {
+    const s = +raw || 1;
+    const speeds = (cfg.speeds && cfg.speeds.length ? cfg.speeds : [1, 4]).map(Number).sort((a, b) => a - b);
+    let chosen = speeds[0] || 1;
+    if (s >= speeds[speeds.length - 1]) chosen = speeds[speeds.length - 1];
+    else { for (const v of speeds) if (v <= s) chosen = v; }
+    if (s > 0 && s < (speeds[0] || 1)) chosen = speeds[0] || 1;
+    const pace = cfg.speedPace && +cfg.speedPace[chosen];
+    return pace > 0 ? pace : Math.max(1, chosen);
+  }
+  function tLevelActiveRegion(save, game) {
+    const chapters = game.chapters;
+    const link = save && save.link;
+    if (link && link.side === 'from' && link.from) {
+      const reg = String(link.from);
+      if (game.regions.some(r => r.key === reg) || chapters.some(c => (c.reg || 'kanto') === reg)) return reg;
+    }
+    const adv = (save && save.adv) || {};
+    const open = new Set(['kanto']);
+    const travel = (save && save.travel && Array.isArray(save.travel.to)) ? save.travel.to : [];
+    for (const k of travel) open.add(String(k));
+    // 与游戏 se() 一致：从 adv.unlocked 所在章节往前找第一个已开放区域（关卡数字逐章回退）。
+    let idx = Math.max(0, Math.min(chapters.length - 1, Math.round(+adv.unlocked || 0)));
+    while (idx > 0 && !open.has(chapters[idx] && (chapters[idx].reg || 'kanto'))) idx--;
+    return (chapters[idx] && chapters[idx].reg) || 'kanto';
+  }
+  function tLevelRegionDone(save, game, region) {
+    const chapters = game.chapters;
+    const adv = (save && save.adv) || {};
+    const unlocked = Math.round(+adv.unlocked || 0);
+    const leagueIdxs = [];
+    for (let i = 0; i < chapters.length; i++) {
+      if ((chapters[i].reg || 'kanto') === region && chapters[i].league) leagueIdxs.push(i);
+    }
+    let idxs = leagueIdxs;
+    if (!idxs.length) {
+      for (let i = 0; i < chapters.length; i++) if ((chapters[i].reg || 'kanto') === region) idxs.push(i);
+    }
+    if (!idxs.length) return false;
+    const last = Math.max(...idxs);
+    const lastCh = chapters[last] || {};
+    const steps = lastCh.steps || [];
+    // 与游戏 STORY.regionDone 一致：通关最后联盟章节、拿到冠军徽章、或买通最后一章馆主都算完成。
+    const champion = steps.find(st => st.kind === 'gym' && st.champion);
+    const lastGym = last === chapters.length - 1 ? [...steps].reverse().find(st => st.kind === 'gym') : null;
+    return unlocked > last
+      || !!(champion && champion.badge && Array.isArray(adv.badges) && adv.badges.includes(champion.badge))
+      || !!(lastGym && lastGym.leader && adv.paidLeaders && adv.paidLeaders[last + ':' + lastGym.leader]);
+  }
+  function tLevelOpts(save, game) {
+    const adv = (save && save.adv) || {};
+    return {
+      go: tLevelSpeed(adv.speed, game.cfg),
+      activeRegion: tLevelActiveRegion(save, game),
+      regionDone: Object.fromEntries((game.regions || []).filter(r => r && r.key).map(r => [r.key, tLevelRegionDone(save, game, r.key)]))
+    };
+  }
+  function tLevelWildBaseExp(game, step) {
+    let totalW = 0, sum = 0;
+    const pools = (Array.isArray(step.areas) ? step.areas : []).map(id => game.areaPools[id]).filter(Array.isArray);
+    for (const pool of pools) {
+      let rows = pool.filter(r => !r[4] || /walk/i.test(String(r[4])));
+      if (!rows.length) rows = pool;
+      for (const r of rows) {
+        const id = +r[0], w = +r[3] || 1, be = +game.baseExp[id];
+        if (be > 0) { sum += be * w; totalW += w; }
+      }
+    }
+    if (totalW > 0) return sum / totalW;
+    const ids = Array.isArray(step.species) ? step.species.map(Number) : [];
+    let s = 0, n = 0;
+    for (const id of ids) { if (+game.baseExp[id] > 0) { s += +game.baseExp[id]; n++; } }
+    return n ? s / n : null;
+  }
+  function tLevelChapterStats(game, chIdx, opts) {
+    const chapters = game.chapters, cfg = game.cfg;
+    const ch = chapters[chIdx];
+    if (!ch) return { xp: 0, steps: 0, wildSteps: 0, time: { battle: 0, other: 0, offline: 0 }, xpPerHour: { battle: 0, other: 0, offline: 0 } };
+    const reg = ch.reg || 'kanto';
+    const first = tLevelFirstChapterOf(chapters, chIdx);
+    const routeSteps = (ch.steps || []).filter(s => s.kind === 'route');
+    const estBase = lv => 45 + 0.8 * lv;
+    const clampLv = lv => Math.max(1, Math.min(cfg.maxLevel, Math.round(lv)));
+    const leagueMult = (ch.league && !(opts.regionDone && opts.regionDone[reg])) ? (+(cfg.leagueTrainers.xp && cfg.leagueTrainers.xp[reg]) || 1) : 1;
+    let xp = 0, steps = 0, wildSteps = 0, ri = 0;
+    const addKill = (lv, baseExp, isTrainer, mult) => {
+      xp += tLevelKillXp(game, clampLv(lv), baseExp || estBase(lv), isTrainer, mult);
+      steps++;
+    };
+    const addGymTrainers = ace => {
+      const g = cfg.gymTrainers || {};
+      const counts = Array.isArray(g.counts) && g.counts.length ? g.counts : [1, 2, 2, 3];
+      const below = Array.isArray(g.below) && g.below.length ? g.below : [4, 2, 2];
+      let gymBadgeCount = 0;
+      for (let i = 0; i <= chIdx; i++) {
+        if ((chapters[i].reg || 'kanto') === reg && (chapters[i].steps || []).some(s => s.kind === 'gym' && s.badge)) gymBadgeCount++;
+      }
+      const n = +counts[Math.min(Math.max(1, gymBadgeCount), counts.length) - 1] || 0;
+      for (let i = 0; i < n; i++) {
+        const lv = clampLv(ace - (+below[Math.min(i, below.length - 1)] || 0));
+        addKill(lv, estBase(lv), true, 1);
+      }
+    };
+    for (const step of (ch.steps || [])) {
+      if (step.kind === 'route') {
+        const idx = ri++;
+        const ace = tLevelAceOf(game, chIdx);
+        if (ch.league) {
+          const below = Array.isArray(cfg.leagueTrainers.below) ? cfg.leagueTrainers.below : [6, 5, 4, 3];
+          const sizes = Array.isArray(cfg.leagueTrainers.sizes) ? cfg.leagueTrainers.sizes : [2, 2, 3, 3];
+          for (let i = 0; i < below.length; i++) {
+            const lv = clampLv(ace - (+below[i] || 0));
+            const size = Math.max(1, Math.floor(+sizes[i] || 2));
+            steps++;
+            for (let k = 0; k < size; k++) {
+              xp += tLevelKillXp(game, lv, estBase(lv), true, leagueMult);
+            }
+          }
+          continue;
+        }
+        const band = (Array.isArray(step.lv) ? step.lv : null) || tLevelRouteBand(game, chIdx, idx, routeSteps.length);
+        const lvAvg = clampLv((+band[0] + +band[1]) / 2);
+        const bandExp = tLevelWildBaseExp(game, step);
+        const wildCount = Math.max(0, Math.floor(+step.wild || 0));
+        for (let i = 0; i < wildCount; i++) {
+          addKill(lvAvg, bandExp || estBase(lvAvg), false, 1);
+          wildSteps++;
+        }
+        const trainerCount = Math.max(0, Math.floor(+step.trainers || 0));
+        if (trainerCount) {
+          let size = 1;
+          if (Array.isArray(step.tsize) && step.tsize.length >= 2) size = ((+step.tsize[0] || 1) + (+step.tsize[1] || 1)) / 2;
+          else if (+step.size > 0) size = +step.size;
+          else {
+            const adv = Math.max(0, chIdx - first);
+            const k = Math.min(2, Math.floor(adv / 2) + 1);
+            size = 1 + k / 2;
+          }
+          for (let i = 0; i < trainerCount; i++) {
+            steps++;
+            for (let k = 0; k < size; k++) xp += tLevelKillXp(game, lvAvg, estBase(lvAvg), true, 1);
+          }
+        }
+      } else if (step.kind === 'gym') {
+        const ace = step.ace != null ? +step.ace : (tLevelAceOf(game, chIdx) + (+step.aceOffset || 0));
+        if (step.badge && !step.champion && !ch.league) addGymTrainers(ace);
+        steps++;
+        const team = Array.isArray(step.team) ? step.team : [];
+        if (team.length) {
+          const rels = team.map(t => +t[1] || 1);
+          const maxRel = Math.max(...rels, 1);
+          for (let i = 0; i < team.length; i++) {
+            const lv = clampLv(Math.round(rels[i] * ace / maxRel));
+            const be = +game.baseExp[+team[i][0]] || estBase(lv);
+            // 游戏里馆主/冠军战斗对象没有 league 标记，不享受联盟训练师倍率（仅 4 个联盟训练师节点享受）。
+            xp += tLevelKillXp(game, lv, be, true, 1);
+          }
+        }
+      } else if (step.kind === 'heal' || step.kind === 'pc') {
+        steps++;
+      }
+    }
+    const time = {
+      battle: steps * cfg.actionMs / (opts.go || 1),
+      other: steps * cfg.stepMs / (opts.go || 1),
+      offline: (steps + wildSteps * 3) * cfg.offlineStepMs
+    };
+    const xpPerHour = {};
+    for (const m of T_LEVEL_MODE_ORDER) xpPerHour[m] = time[m] > 0 ? xp * 3600000 / time[m] : 0;
+    return { xp, steps, wildSteps, time, xpPerHour };
+  }
+  function tLevelGroupStats(game, group, opts) {
+    let xp = 0, steps = 0, wildSteps = 0;
+    const time = { battle: 0, other: 0, offline: 0 };
+    for (const idx of group.chapters) {
+      const s = tLevelChapterStats(game, idx, opts);
+      xp += s.xp; steps += s.steps; wildSteps += s.wildSteps;
+      for (const m of T_LEVEL_MODE_ORDER) time[m] += s.time[m];
+    }
+    const xpPerHour = {};
+    for (const m of T_LEVEL_MODE_ORDER) xpPerHour[m] = time[m] > 0 ? xp * 3600000 / time[m] : 0;
+    return { xp, steps, wildSteps, time, xpPerHour };
+  }
+  function tLevelGroupCurrentIndex(game, save) {
+    const adv = (save && save.adv) || {};
+    return Math.max(0, Math.min(game.chapters.length - 1, Math.round(+adv.chapter || 0)));
+  }
+  function tLevelAutoGroupKey(game, save) {
+    const cur = tLevelGroupCurrentIndex(game, save);
+    const g = game.groups.find(x => x.chapters.includes(cur));
+    return g ? g.key : 'chapter:' + cur;
+  }
+  function tLevelWithStats(game, save, onProg) {
+    const opts = tLevelOpts(save, game);
+    const groups = game.groups.map(g => ({ ...g, stats: tLevelGroupStats(game, g, opts) }));
+    const cur = tLevelGroupCurrentIndex(game, save);
+    if (!groups.some(g => g.chapters.includes(cur))) {
+      const g = { type: 'current', region: game.chapters[cur]?.reg || 'kanto', chapters: [cur], first: cur, label: '当前章节', key: 'chapter:' + cur };
+      g.stats = tLevelGroupStats(game, g, opts);
+      groups.push(g);
+      groups.sort((a, b) => a.first - b.first);
+    }
+    return { groups, opts, cur };
+  }
+  function tLoadLevelState() {
+    let s = null;
+    try { s = JSON.parse(localStorage.getItem(T_LEVEL_STATE_KEY) || 'null'); } catch (e) {}
+    return {
+      chapterKey: (s && typeof s.chapterKey === 'string') ? s.chapterKey : 'auto',
+      mode: T_LEVEL_MODE_ZH[s && s.mode] ? s.mode : 'other',
+      minutes: Math.max(1, Math.min(1440, Math.round(+(s && s.minutes) || 25))),
+      loading: false, error: '', msg: ''
+    };
+  }
+  function tSaveLevelState(L) {
+    try {
+      localStorage.setItem(T_LEVEL_STATE_KEY, JSON.stringify({ chapterKey: L.chapterKey, mode: L.mode, minutes: L.minutes }));
+    } catch (e) {}
+  }
+  function tLevelFormatXp(n) {
+    if (!(n > 0) || !isFinite(n)) return '0/h';
+    if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿/h';
+    if (n >= 1e6) return (n / 1e4).toFixed(0) + '万/h';
+    if (n >= 1e4) return (n / 1e4).toFixed(1) + '万/h';
+    return Math.round(n) + '/h';
+  }
+  function tLevelFormatMs(ms) {
+    if (!(ms >= 0) || !isFinite(ms)) return '—';
+    const sec = ms / 1000;
+    if (sec <= 0) return '0秒';
+    if (sec < 60) return Math.max(1, Math.round(sec)) + '秒';
+    const min = sec / 60;
+    if (min < 60) return (min < 10 ? min.toFixed(1) : String(Math.round(min))) + '分钟';
+    const h = min / 60;
+    if (h < 24) return (h < 10 ? h.toFixed(1) : String(Math.round(h))) + '小时';
+    const d = h / 24;
+    return (d < 10 ? d.toFixed(1) : String(Math.round(d))) + '天';
+  }
+  function tLevelTeamMons(save) {
+    const team = Array.isArray(save && save.team) ? save.team : [];
+    const mons = Array.isArray(save && save.mons) ? save.mons : [];
+    const byUid = new Map();
+    for (const m of mons) if (m && m.uid != null) byUid.set(String(m.uid), m);
+    const out = [];
+    for (const t of team) {
+      const uid = (t && typeof t === 'object') ? t.uid : t;
+      const m = (t && typeof t === 'object' && t.id != null) ? t : byUid.get(String(uid));
+      if (m) out.push(m);
+    }
+    return out;
+  }
+  function tLevelProjection(game, mon, stats, opts) {
+    const cfg = game.cfg;
+    const lv = Math.max(1, Math.min(cfg.maxLevel, Math.round(+mon.level || 1)));
+    const rank = Math.max(0, Math.min(cfg.rankMax, Math.round(+mon.rank || 0)));
+    const need = l => tLevelNeed(game, l, rank, opts.activeRegion);
+    const curNeed = need(lv);
+    const xp = Math.max(0, Math.min(Math.max(0, curNeed - 1), +mon.xp || 0));
+    const mult = (opts.buddy ? cfg.buddyMult : 1);
+    const rate = (stats.xpPerHour[opts.mode] || 0) * mult;
+    const toMs = amount => rate > 0 ? amount / rate * 3600000 : Infinity;
+    const nextXp = lv >= cfg.maxLevel ? 0 : Math.max(0, curNeed - xp);
+    let maxXp = 0;
+    if (lv < cfg.maxLevel) {
+      maxXp = curNeed - xp;
+      for (let k = lv + 1; k < cfg.maxLevel; k++) maxXp += need(k);
+    }
+    const budget = Math.max(0, (+opts.minutes || 0) * rate / 60);
+    let threshold = null;
+    if (budget > 0) {
+      for (let k = 1; k < cfg.maxLevel; k++) if (need(k) <= budget) threshold = k;
+    }
+    return { level: lv, rank, nextMs: toMs(nextXp), maxMs: toMs(maxXp), nextXp, maxXp, threshold, ratePerHour: rate, mult };
+  }
+  function tLevelEnsureGame() {
+    if (T_LEVEL_CORE.data) return Promise.resolve(T_LEVEL_CORE);
+    if (T_LEVEL_CORE.loading) return T_LEVEL_CORE.loading;
+    T_LEVEL_CORE.error = '';
+    T_LEVEL_CORE.loading = Promise.resolve().then(() => {
+      if (TEAM_CORE.src) return TEAM_CORE.src;
+      const url = findBundleUrl();
+      if (!url) throw new Error('未找到游戏脚本地址（请刷新页面后重试）');
+      return fetch(url).then(r => {
+        if (!r.ok) throw new Error('下载游戏数据失败 HTTP ' + r.status);
+        return r.text();
+      });
+    }).then(src => {
+      T_LEVEL_CORE.src = src;
+      T_LEVEL_CORE.data = tParseLevelGame(src);
+      T_LEVEL_CORE.loading = null;
+      return T_LEVEL_CORE;
+    }).catch(e => {
+      T_LEVEL_CORE.loading = null;
+      T_LEVEL_CORE.error = (e && e.message) || String(e);
+      throw e;
+    });
+    return T_LEVEL_CORE.loading;
+  }
+  function tLevelNote(game) {
+    const cfg = game.cfg;
+    const cfgText = '在线·战斗页：每步 ' + (cfg.actionMs / 1000).toFixed(1) + ' 秒（含 ' + tLevelSpeed(1, cfg) + '~' + Math.max(...(cfg.speeds || [1])) + ' 倍速）；在线·非战斗页：每步 ' + (cfg.stepMs / 1000).toFixed(2) + ' 秒；离线：每步 ' + (cfg.offlineStepMs / 1000).toFixed(2) + ' 秒 + 每次野外遇敌捕捉 3 步（离线经验上限 ' + Math.round(cfg.offlineMaxMs / 3600000) + ' 小时，单次估算未截断）。';
+    return '· ' + cfgText + '<br>'
+      + '· 章节收益按路线节点估算：每个遭遇/训练师算 1 步，联盟按 4 名训练师及对应等级/数量，道馆含馆主；训练师每只 1.5 倍经验。巨人洞窟按单章估算。<br>'
+      + '· 经验公式与游戏一致：队伍中每只精灵独立获得全额击杀经验；伙伴（同行）×' + cfg.buddyMult + ' 已计入；主动出战 +' + Math.round((cfg.activeBonus - 1) * 100) + '% 未计入（离线为 ×' + cfg.offlineMult + '）。<br>'
+      + '· “当前章节”默认取自动选择的章节组；升级时间按该组效率 × 当前模式估算，可切换章节组和模式。';
+  }
+  function renderLevelHtml(game, save, L) {
+    const data = tLevelWithStats(game, save);
+    const groups = data.groups, opts = data.opts, cur = data.cur, cfg = game.cfg;
+    const autoKey = groups.find(g => g.chapters.includes(cur))?.key || ('chapter:' + cur);
+    const selKey = L.chapterKey === 'auto' ? autoKey : (groups.some(g => g.key === L.chapterKey) ? L.chapterKey : autoKey);
+    const selected = groups.find(g => g.key === selKey) || groups[0];
+    const mode = T_LEVEL_MODE_ZH[L.mode] ? L.mode : 'other';
+    const minutes = Math.max(1, Math.min(1440, Math.round(+L.minutes || 25)));
+    const modes = T_LEVEL_MODE_ORDER;
+    const curName = game.chapters[cur] ? game.chapters[cur].name : '第 ' + (cur + 1) + ' 章';
+    let h = '<div class="pct-lv-top">';
+    h += '<label class="pct-lv-field"><span>章节</span><select class="pct-lv-select" data-act="lv-chapter">';
+    h += '<option value="auto"' + (L.chapterKey === 'auto' ? ' selected' : '') + '>自动（' + esc((groups.find(g => g.key === autoKey) || {}).label || curName) + ' · 第' + (cur + 1) + '章）</option>';
+    for (const g of groups) h += '<option value="' + esc(g.key) + '"' + (selKey === g.key ? ' selected' : '') + '>' + esc(g.label) + ' · ' + g.chapters.length + '章</option>';
+    h += '</select></label>';
+    h += '<label class="pct-lv-field"><span>模式</span><select class="pct-lv-select" data-act="lv-mode">';
+    for (const m of modes) h += '<option value="' + m + '"' + (mode === m ? ' selected' : '') + '>' + T_LEVEL_MODE_ZH[m] + '</option>';
+    h += '</select></label>';
+    h += '<label class="pct-lv-field"><span>分钟</span><input class="pct-lv-input" type="number" min="1" max="1440" step="1" value="' + minutes + '" data-act="lv-minutes"></label>';
+    h += '</div>';
+
+    h += '<div class="pct-sec"><b>章节经验效率</b><span' + '>当前：第' + (cur + 1) + '章 ' + esc(curName) + '</span></div>';
+    h += '<div class="pct-lv-wrap"><table class="pct-lv-table"><thead><tr><th>章节</th>';
+    for (const m of modes) h += '<th class="' + (m === mode ? 'on' : '') + '">' + T_LEVEL_MODE_ZH[m] + '</th>';
+    h += '</tr></thead><tbody>';
+    for (const g of groups) {
+      const curG = g.key === autoKey;
+      h += '<tr class="' + (curG ? 'cur' : '') + (g.key === selKey ? ' sel' : '') + '"><td>' + esc(g.label) + (curG ? ' <span class="pct-lv-tag">当前</span>' : '') + '<div class="pct-lv-sub">' + g.chapters.length + ' 章 · ' + g.stats.steps + ' 步/轮</div></td>';
+      for (const m of modes) {
+        h += '<td class="' + (m === mode ? 'on' : '') + '">' + tLevelFormatXp(g.stats.xpPerHour[m]) + '</td>';
+      }
+      h += '</tr>';
+    }
+    h += '</tbody></table></div>';
+
+    h += '<div class="pct-sec"><b>队伍升级估算</b><span>按 ' + esc(selected.label) + ' · ' + T_LEVEL_MODE_ZH[mode] + '</span></div>';
+    const mons = tLevelTeamMons(save);
+    if (!mons.length) {
+      h += '<div class="pct-empty">存档里没有冒险队伍（请先进入游戏读取存档）</div>';
+    } else {
+      h += '<div class="pct-lv-team">';
+      for (const mon of mons) {
+        const isBuddy = !!(save && save.buddy && String(save.buddy.uid) === String(mon.uid));
+        const pr = tLevelProjection(game, mon, selected.stats, {
+          cfg, activeRegion: opts.activeRegion, mode, minutes, buddy: isBuddy
+        });
+        const name = tNameOf(mon.id, TEAM_CORE.data);
+        h += '<div class="pct-lv-mon"><div class="pct-lv-mon-head"><b>Lv.' + pr.level + '</b> ' + esc(name) + (isBuddy ? ' <span class="pct-lv-tag buddy">伙伴×' + cfg.buddyMult + '</span>' : '') + '</div>';
+        if (pr.level >= cfg.maxLevel) {
+          h += '<div class="pct-lv-line">已满级</div>';
+        } else {
+          h += '<div class="pct-lv-line"><span>下一级</span><b>' + tLevelFormatMs(pr.nextMs) + '</b></div>';
+          h += '<div class="pct-lv-line"><span>升满级</span><b>' + tLevelFormatMs(pr.maxMs) + '</b></div>';
+          h += '<div class="pct-lv-line"><span>' + minutes + '分钟可升1级</span><b>' + (pr.threshold ? 'Lv.' + pr.threshold : '—') + '</b></div>';
+        }
+        h += '</div>';
+      }
+      h += '</div>';
+    }
+    h += '<div class="pct-note">' + tLevelNote(game) + '</div>';
+    return h;
+  }
 
   /* ================================================================== *
    * UI
@@ -985,6 +1622,7 @@
           <button class="pct-tab" data-tab="luck" type="button">运气</button>
           <button class="pct-tab" data-tab="team" type="button">配队</button>
           <button class="pct-tab" data-tab="under" type="button">地下</button>
+          <button class="pct-tab" data-tab="level" type="button">练级</button>
         </div>
         <div class="pct-body"></div>
         <div class="pct-foot">
@@ -1013,6 +1651,7 @@
         underFriends: tLoadUnderFriendPref(), underFriendsList: null, underFriendsLoading: false,
         underFriendsError: '', underFriendsAt: 0, underFriendsPromise: null, underFriendsLocked: 0,
         underFriendsTotal: 0, underFriendsNeedOpen: false } };
+    state.level = tLoadLevelState();
 
     function renderTab() {
       const body = root.querySelector('.pct-body');
@@ -1029,6 +1668,10 @@
         renderUnderBody(false);
         if (!state.team.data && !state.team.loading) loadTeamData();
         else if (state.team.data && state.team.underFriends && !state.team.underFriendsList && !state.team.underFriendsLoading) loadUnderFriends(false);
+      } else if (state.tab === 'level') {
+        footInfo.textContent = '数据来自游戏脚本与本地存档 · 点刷新更新';
+        renderLevelBody(false);
+        ensureLevelData();
       } else {
         body.innerHTML = renderTeamHtml(state.team);
         body.scrollTop = 0;
@@ -1041,6 +1684,72 @@
       updateBadge();
     }
 
+    function renderLevelBody(keepScroll) {
+      const body = root.querySelector('.pct-body');
+      const top = keepScroll ? body.scrollTop : 0;
+      const L = state.level;
+      const save = readSave();
+      if (!T_LEVEL_CORE.data && L.error) {
+        body.innerHTML = '<div class="pct-empty">练级数据加载失败：' + esc(L.error) + '</div><div class="pct-lv-actions"><button class="pct-btn primary" type="button" data-act="lv-reload">重试</button></div>';
+      } else if (!T_LEVEL_CORE.data) {
+        body.innerHTML = '<div class="pct-empty">正在读取游戏脚本中的章节与经验公式…</div>';
+      } else {
+        body.innerHTML = renderLevelHtml(T_LEVEL_CORE.data, save, L);
+      }
+      body.scrollTop = top;
+      bindLevel();
+    }
+    function bindLevel() {
+      const body = root.querySelector('.pct-body');
+      if (!body) return;
+      const L = state.level;
+      const selCh = body.querySelector('[data-act="lv-chapter"]');
+      if (selCh) selCh.addEventListener('change', () => {
+        L.chapterKey = selCh.value;
+        tSaveLevelState(L);
+        renderLevelBody(true);
+      });
+      const selMode = body.querySelector('[data-act="lv-mode"]');
+      if (selMode) selMode.addEventListener('change', () => {
+        L.mode = selMode.value;
+        tSaveLevelState(L);
+        renderLevelBody(true);
+      });
+      const inputMin = body.querySelector('[data-act="lv-minutes"]');
+      if (inputMin) inputMin.addEventListener('change', () => {
+        L.minutes = Math.max(1, Math.min(1440, Math.round(+inputMin.value || 25)));
+        tSaveLevelState(L);
+        renderLevelBody(true);
+      });
+      const reload = body.querySelector('[data-act="lv-reload"]');
+      if (reload) reload.addEventListener('click', () => {
+        L.error = '';
+        T_LEVEL_CORE.error = '';
+        if (!T_LEVEL_CORE.loading) T_LEVEL_CORE.loading = null;
+        ensureLevelData();
+      });
+    }
+    function ensureLevelData() {
+      const L = state.level;
+      if (T_LEVEL_CORE.data) return;
+      if (T_LEVEL_CORE.loading) {
+        T_LEVEL_CORE.loading.then(() => {
+          if (state.open && state.tab === 'level') renderLevelBody(true);
+        }).catch(e => {
+          L.error = (e && e.message) || String(e);
+          if (state.open && state.tab === 'level') renderLevelBody(true);
+        });
+        return;
+      }
+      L.error = '';
+      tLevelEnsureGame().then(() => {
+        if (state.open && state.tab === 'level') renderLevelBody(true);
+      }).catch(e => {
+        L.error = (e && e.message) || String(e);
+        if (state.open && state.tab === 'level') renderLevelBody(true);
+      });
+      if (state.open && state.tab === 'level') renderLevelBody(false);
+    }
     function updateBadge() {
       const badge = root.querySelector('.pct-badge');
       const st = state.mapState;
@@ -8226,6 +8935,7 @@
       const res = await fetch(url);
       if (!res.ok) throw new Error('下载游戏数据失败 HTTP ' + res.status);
       const src = await res.text();
+      TEAM_CORE.src = src;
       const parsed = tParseBundle(src, url);
       TEAM_CORE.data = parsed.data;
       TEAM_CORE.engine = parsed.engine;
@@ -8813,6 +9523,7 @@
       tLoadUnderFriendPref, tSaveUnderFriendPref, tJwtPayload, tFriendAuthInfo, tReadFriendSession, tFetchFriendList, tReadOpenFriendLend, tReadPickerLendInfos, tTeamLendCandidate, tTeamLendExtraCands,
       tFriendBaseName, tFriendPoints, tFriendLootLevel, tFriendLootBonus,
       tUnderSpeciesRegion, tUnderFriendCandidates, tUnderAllCandidates, tIsBorrowedCandidate, tUnderTeamBorrowOk, tFriendLendUsage
+, tParseLevelGame, tLevelNeed, tLevelKillXp, tLevelAceOf, tLevelBandOf, tLevelRouteBand, tLevelSpeed, tLevelActiveRegion, tLevelOpts, tLevelChapterStats, tLevelGroupStats, tLevelWithStats, tLevelProjection, tLevelFormatXp, tLevelFormatMs, renderLevelHtml, tLevelTeamMons, tLevelEnsureGame, T_LEVEL_CORE, tLoadLevelState, tSaveLevelState, tLevelBuildGroups, tLevelExtractConfig, tLevelTimeRatio
     };
   } catch (e) {}
 })();
