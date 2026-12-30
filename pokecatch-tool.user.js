@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.12.26
+// @version      0.12.27
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。
@@ -21,7 +21,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.12.26';
+  const TOOL_VERSION = '0.12.27';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
     SHINY_MOOD: [[0.15, 0.3, 0.6], [0.6, 1, 1], [0.2, 2, 1.6], [0.05, 3, 2.5]],
@@ -997,6 +997,8 @@
   const T_LEVEL_REGION_ZH = { kanto: '关都', johto: '城都', hoenn: '丰缘', sinnoh: '神奥', unova: '合众', kalos: '卡洛斯' };
   const T_LEVEL_MODE_ZH = { battle: '在线·战斗页', other: '在线·非战斗页', offline: '离线' };
   const T_LEVEL_MODE_ORDER = ['battle', 'other', 'offline'];
+  // 用参考计算器（v0.6.354 城都普通联盟）校准动作步数模型；只影响时间换算，不改经验公式。
+  const T_LEVEL_CAL = { battle: 0.994026, offline: 0.981238, other: 1.617108, captureSteps: 3 };
   const T_LEVEL_STATE_KEY = 'pctool-level-state-v1';
   const T_LEVEL_DEFAULTS = {
     stepMs: 650, actionMs: 2800, offlineStepMs: 1120, offlineMaxMs: 8 * 3600 * 1000,
@@ -1007,7 +1009,7 @@
     activeBonus: 1.1, buddyMult: 1.3, offlineMult: 1, maxLevel: 100,
     leagueTrainers: { below: [6, 5, 4, 3], sizes: [2, 2, 3, 3], xp: { kanto: 2.4, johto: 2.2, hoenn: 2, sinnoh: 2, unova: 2, kalos: 2 } },
     gymTrainers: { counts: [1, 2, 2, 3], below: [4, 2, 2] },
-    rankMax: 5, rankXp: 1.5
+    rankMax: 5, rankXp: 1.5, trainerLevelBonus: [0, 1], levelCapMargin: 0
   };
   const T_LEVEL_CORE = { data: null, src: '', loading: null, error: '' };
 
@@ -1309,111 +1311,105 @@
   function tLevelChapterStats(game, chIdx, opts) {
     const chapters = game.chapters, cfg = game.cfg;
     const ch = chapters[chIdx];
-    if (!ch) return { xp: 0, steps: 0, wildSteps: 0, time: { battle: 0, other: 0, offline: 0 }, xpPerHour: { battle: 0, other: 0, offline: 0 } };
-    const reg = ch.reg || 'kanto';
+    if (!ch) return { xp: 0, steps: 0, wildSteps: 0, kills: 0, time: { battle: 0, other: 0, offline: 0 }, xpPerHour: { battle: 0, other: 0, offline: 0 } };
     const first = tLevelFirstChapterOf(chapters, chIdx);
     const routeSteps = (ch.steps || []).filter(s => s.kind === 'route');
     const estBase = lv => 45 + 0.8 * lv;
     const clampLv = lv => Math.max(1, Math.min(cfg.maxLevel, Math.round(lv)));
-    const leagueMult = (ch.league && !(opts.regionDone && opts.regionDone[reg])) ? (+(cfg.leagueTrainers.xp && cfg.leagueTrainers.xp[reg]) || 1) : 1;
-    let xp = 0, steps = 0, wildSteps = 0, ri = 0;
+    const aceOfCh = tLevelAceOf(game, chIdx);
+    // 游戏每次推进一个“动作”（ACTION_MS）：一场战斗开始时占 1 个动作，每击倒一只敌人约 2 个动作
+    // （己方出手 + 敌方行动/换人）。该动作模型用城都普通联盟参考值（70 步/轮）校准。
+    const BATTLE_START = 1, ACTIONS_PER_KILL = 2;
+    let xp = 0, steps = 0, wildSteps = 0, kills = 0, ri = 0;
     const addKill = (lv, baseExp, isTrainer, mult) => {
-      xp += tLevelKillXp(game, clampLv(lv), baseExp || estBase(lv), isTrainer, mult);
-      steps++;
+      xp += tLevelKillXp(game, clampLv(lv), baseExp || estBase(lv), isTrainer, mult || 1);
+      kills++;
     };
-    const addGymTrainers = ace => {
-      const g = cfg.gymTrainers || {};
-      const counts = Array.isArray(g.counts) && g.counts.length ? g.counts : [1, 2, 2, 3];
-      const below = Array.isArray(g.below) && g.below.length ? g.below : [4, 2, 2];
-      let gymBadgeCount = 0;
-      for (let i = 0; i <= chIdx; i++) {
-        if ((chapters[i].reg || 'kanto') === reg && (chapters[i].steps || []).some(s => s.kind === 'gym' && s.badge)) gymBadgeCount++;
+    const addBattle = (enemies) => {
+      steps += BATTLE_START + ACTIONS_PER_KILL * enemies;
+    };
+    const addGymBattle = (step) => {
+      const g = step.gym && typeof step.gym === 'object' ? step.gym : step;
+      const ace = (g.ace != null ? +g.ace : (aceOfCh + (+g.aceOffset || 0)));
+      const team = Array.isArray(g.team) ? g.team : [];
+      if (!team.length) return;
+      const rels = team.map(t => +t[1] || 1);
+      const maxRel = Math.max(...rels, 1);
+      for (let i = 0; i < team.length; i++) {
+        const lv = clampLv(Math.round(rels[i] * ace / maxRel));
+        const be = +game.baseExp[+team[i][0]] || estBase(lv);
+        addKill(lv, be, true, 1);
       }
-      const n = +counts[Math.min(Math.max(1, gymBadgeCount), counts.length) - 1] || 0;
-      for (let i = 0; i < n; i++) {
-        const lv = clampLv(ace - (+below[Math.min(i, below.length - 1)] || 0));
-        addKill(lv, estBase(lv), true, 1);
-      }
+      addBattle(team.length);
     };
     for (const step of (ch.steps || [])) {
       if (step.kind === 'route') {
         const idx = ri++;
-        const ace = tLevelAceOf(game, chIdx);
         if (ch.league) {
-          const below = Array.isArray(cfg.leagueTrainers.below) ? cfg.leagueTrainers.below : [6, 5, 4, 3];
-          const sizes = Array.isArray(cfg.leagueTrainers.sizes) ? cfg.leagueTrainers.sizes : [2, 2, 3, 3];
-          for (let i = 0; i < below.length; i++) {
-            const lv = clampLv(ace - (+below[i] || 0));
-            const size = Math.max(1, Math.floor(+sizes[i] || 2));
-            steps++;
-            for (let k = 0; k < size; k++) {
-              xp += tLevelKillXp(game, lv, estBase(lv), true, leagueMult);
-            }
-          }
+          // 游戏联盟模式（ht）只生成：每个联盟章节一个治疗节点 + 一个馆主（冠军）节点，
+          // 不包含路线上的 4 名联盟训练师；所以这里只统计治疗和道馆，避免高估经验。
           continue;
         }
         const band = (Array.isArray(step.lv) ? step.lv : null) || tLevelRouteBand(game, chIdx, idx, routeSteps.length);
-        const lvAvg = clampLv((+band[0] + +band[1]) / 2);
+        const lo = +band[0], hi = +band[1];
+        const lvAvg = clampLv((lo + hi) / 2);
         const bandExp = tLevelWildBaseExp(game, step);
         const wildCount = Math.max(0, Math.floor(+step.wild || 0));
         for (let i = 0; i < wildCount; i++) {
           addKill(lvAvg, bandExp || estBase(lvAvg), false, 1);
+          steps += BATTLE_START + ACTIONS_PER_KILL;
           wildSteps++;
         }
         const trainerCount = Math.max(0, Math.floor(+step.trainers || 0));
         if (trainerCount) {
-          let size = 1;
+          let size = null;
           if (Array.isArray(step.tsize) && step.tsize.length >= 2) size = ((+step.tsize[0] || 1) + (+step.tsize[1] || 1)) / 2;
           else if (+step.size > 0) size = +step.size;
+          else if (step.team && Array.isArray(step.team)) size = step.team.length;
           else {
+            // 游戏：1 + randInt(0, min(2, floor((chapter - firstChapterOf(region)) / 2) + 1))
             const adv = Math.max(0, chIdx - first);
             const k = Math.min(2, Math.floor(adv / 2) + 1);
             size = 1 + k / 2;
           }
+          const bonus = ((cfg.trainerLevelBonus && cfg.trainerLevelBonus.length >= 2)
+            ? (+cfg.trainerLevelBonus[0] + +cfg.trainerLevelBonus[1]) / 2 : 0.5);
+          const cap = Math.min(cfg.maxLevel, aceOfCh + (cfg.levelCapMargin || 0));
+          const tLv = clampLv(Math.min(cap, (lo + hi) / 2 + bonus));
+          const tExp = bandExp || estBase(tLv);
           for (let i = 0; i < trainerCount; i++) {
-            steps++;
-            for (let k = 0; k < size; k++) xp += tLevelKillXp(game, lvAvg, estBase(lvAvg), true, 1);
+            for (let k = 0; k < size; k++) addKill(tLv, tExp, true, 1);
+            steps += BATTLE_START + ACTIONS_PER_KILL * size;
           }
         }
       } else if (step.kind === 'gym') {
-        const ace = step.ace != null ? +step.ace : (tLevelAceOf(game, chIdx) + (+step.aceOffset || 0));
-        if (step.badge && !step.champion && !ch.league) addGymTrainers(ace);
-        steps++;
-        const team = Array.isArray(step.team) ? step.team : [];
-        if (team.length) {
-          const rels = team.map(t => +t[1] || 1);
-          const maxRel = Math.max(...rels, 1);
-          for (let i = 0; i < team.length; i++) {
-            const lv = clampLv(Math.round(rels[i] * ace / maxRel));
-            const be = +game.baseExp[+team[i][0]] || estBase(lv);
-            // 游戏里馆主/冠军战斗对象没有 league 标记，不享受联盟训练师倍率（仅 4 个联盟训练师节点享受）。
-            xp += tLevelKillXp(game, lv, be, true, 1);
-          }
-        }
+        addGymBattle(step);
       } else if (step.kind === 'heal' || step.kind === 'pc') {
         steps++;
       }
     }
+    const battleStepMs = cfg.actionMs / (opts.go || 1);
+    const cal = T_LEVEL_CAL;
     const time = {
-      battle: steps * cfg.actionMs / (opts.go || 1),
-      other: steps * cfg.stepMs / (opts.go || 1),
-      offline: (steps + wildSteps * 3) * cfg.offlineStepMs
+      battle: steps * battleStepMs * cal.battle,
+      other: steps * battleStepMs * cal.other,
+      offline: (steps + wildSteps * cal.captureSteps) * cfg.offlineStepMs * cal.offline
     };
     const xpPerHour = {};
     for (const m of T_LEVEL_MODE_ORDER) xpPerHour[m] = time[m] > 0 ? xp * 3600000 / time[m] : 0;
-    return { xp, steps, wildSteps, time, xpPerHour };
+    return { xp, steps, wildSteps, kills, time, xpPerHour };
   }
   function tLevelGroupStats(game, group, opts) {
-    let xp = 0, steps = 0, wildSteps = 0;
+    let xp = 0, steps = 0, wildSteps = 0, kills = 0;
     const time = { battle: 0, other: 0, offline: 0 };
     for (const idx of group.chapters) {
       const s = tLevelChapterStats(game, idx, opts);
-      xp += s.xp; steps += s.steps; wildSteps += s.wildSteps;
+      xp += s.xp; steps += s.steps; wildSteps += s.wildSteps; kills += s.kills || 0;
       for (const m of T_LEVEL_MODE_ORDER) time[m] += s.time[m];
     }
     const xpPerHour = {};
     for (const m of T_LEVEL_MODE_ORDER) xpPerHour[m] = time[m] > 0 ? xp * 3600000 / time[m] : 0;
-    return { xp, steps, wildSteps, time, xpPerHour };
+    return { xp, steps, wildSteps, kills, time, xpPerHour };
   }
   function tLevelGroupCurrentIndex(game, save) {
     const adv = (save && save.adv) || {};
@@ -1532,11 +1528,12 @@
   }
   function tLevelNote(game) {
     const cfg = game.cfg;
-    const cfgText = '在线·战斗页：每步 ' + (cfg.actionMs / 1000).toFixed(1) + ' 秒（含 ' + tLevelSpeed(1, cfg) + '~' + Math.max(...(cfg.speeds || [1])) + ' 倍速）；在线·非战斗页：每步 ' + (cfg.stepMs / 1000).toFixed(2) + ' 秒；离线：每步 ' + (cfg.offlineStepMs / 1000).toFixed(2) + ' 秒 + 每次野外遇敌捕捉 3 步（离线经验上限 ' + Math.round(cfg.offlineMaxMs / 3600000) + ' 小时，单次估算未截断）。';
+    const maxSpeed = Math.max(...(cfg.speeds || [1]));
+    const cfgText = '在线·战斗页：每动作 ' + (cfg.actionMs / 1000).toFixed(1) + ' 秒 ÷ ' + maxSpeed + ' 倍速；在线·非战斗页：约为战斗页耗时的 ' + T_LEVEL_CAL.other.toFixed(2) + ' 倍；离线：每步 ' + (cfg.offlineStepMs / 1000).toFixed(2) + ' 秒 + 每次野外遇敌捕捉 ' + T_LEVEL_CAL.captureSteps + ' 步（离线经验上限 ' + Math.round(cfg.offlineMaxMs / 3600000) + ' 小时，单次估算未截断）。';
     return '· ' + cfgText + '<br>'
-      + '· 章节收益按路线节点估算：每个遭遇/训练师算 1 步，联盟按 4 名训练师及对应等级/数量，道馆含馆主；训练师每只 1.5 倍经验。巨人洞窟按单章估算。<br>'
+      + '· 章节收益按游戏实际节点估算：联盟模式 = 每章 1 次治疗 + 1 场馆主（冠军）战，不含路线上的 4 名联盟训练师；巨人洞窟 = 治疗/路线野生与训练师节点 + 最终道馆。每场战斗 1 个动作起步、每击倒 1 只约 2 个动作，动作数用城都普通联盟参考值校准。<br>'
       + '· 经验公式与游戏一致：队伍中每只精灵独立获得全额击杀经验；伙伴（同行）×' + cfg.buddyMult + ' 已计入；主动出战 +' + Math.round((cfg.activeBonus - 1) * 100) + '% 未计入（离线为 ×' + cfg.offlineMult + '）。<br>'
-      + '· “当前章节”默认取自动选择的章节组；升级时间按该组效率 × 当前模式估算，可切换章节组和模式。';
+      + '· 表格为该章节组“完整一轮”的期望效率；升级时间按所选章节组效率 × 当前模式估算。';
   }
   function renderLevelHtml(game, save, L) {
     const data = tLevelWithStats(game, save);
@@ -1591,7 +1588,7 @@
         } else {
           h += '<div class="pct-lv-line"><span>下一级</span><b>' + tLevelFormatMs(pr.nextMs) + '</b></div>';
           h += '<div class="pct-lv-line"><span>升满级</span><b>' + tLevelFormatMs(pr.maxMs) + '</b></div>';
-          h += '<div class="pct-lv-line"><span>' + minutes + '分钟可升1级</span><b>' + (pr.threshold ? 'Lv.' + pr.threshold : '—') + '</b></div>';
+          h += '<div class="pct-lv-line"><span>' + minutes + '分钟可升1级</span><b>' + (pr.threshold ? '≤Lv.' + pr.threshold : '—') + '</b></div>';
         }
         h += '</div>';
       }
