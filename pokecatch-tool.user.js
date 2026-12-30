@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.12.27
+// @version      0.12.28
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。
@@ -21,7 +21,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.12.27';
+  const TOOL_VERSION = '0.12.28';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
     SHINY_MOOD: [[0.15, 0.3, 0.6], [0.6, 1, 1], [0.2, 2, 1.6], [0.05, 3, 2.5]],
@@ -1012,6 +1012,8 @@
     rankMax: 5, rankXp: 1.5, trainerLevelBonus: [0, 1], levelCapMargin: 0
   };
   const T_LEVEL_CORE = { data: null, src: '', loading: null, error: '' };
+  // 练级页暂时关闭入口；改回 true 即可恢复标签页（计算与测试代码保留）。
+  const T_LEVEL_ENABLED = false;
 
   function tLevelNum(src, key, fallback) {
     const re = new RegExp('\\b' + key + '\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)');
@@ -1619,7 +1621,7 @@
           <button class="pct-tab" data-tab="luck" type="button">运气</button>
           <button class="pct-tab" data-tab="team" type="button">配队</button>
           <button class="pct-tab" data-tab="under" type="button">地下</button>
-          <button class="pct-tab" data-tab="level" type="button">练级</button>
+          ${T_LEVEL_ENABLED ? '<button class="pct-tab" data-tab="level" type="button">练级</button>' : ''}
         </div>
         <div class="pct-body"></div>
         <div class="pct-foot">
@@ -1651,6 +1653,7 @@
     state.level = tLoadLevelState();
 
     function renderTab() {
+      if (state.tab === 'level' && !T_LEVEL_ENABLED) state.tab = 'map';
       const body = root.querySelector('.pct-body');
       const footInfo = root.querySelector('.pct-foot-info');
       if (state.tab === 'map') {
