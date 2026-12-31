@@ -1,17 +1,17 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.14.0
+// @version      0.14.1
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
-// @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。对应游戏版本 v0.6.401。
+// @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。对应游戏版本 v0.6.41。
 // @match        https://pokecatch-online.app/*
 // @match        https://www.pokecatch-online.app/*
 // @match        https://pokecatch.com/*
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
-// 对应游戏版本：v0.6.401（记录于 2026-12-31，游戏 CHANGELOG 版本号）
+// 对应游戏版本：v0.6.41（记录于 2027-01-01，游戏 CHANGELOG 版本号）
 
 (function () {
   'use strict';
@@ -22,8 +22,8 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.14.0';
-  const GAME_VERSION = '0.6.401';
+  const TOOL_VERSION = '0.14.1';
+  const GAME_VERSION = '0.6.41';
   const T_FAB_POS_KEY = 'pctool-fab-pos-v1';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
@@ -3515,9 +3515,14 @@
     let forms, megaMoves = {}, ownMoves = {};
     const formDefaults = { KALOS: kalos || {}, POKEDEX: { some: () => true } };
     const formPrefix = tExportPrefix(source, 'POKEDEX') || tExportPrefix(source, 'FORMS');
-    if (formPrefix) formDefaults[formPrefix] = { KALOS: formDefaults.KALOS, POKEDEX: formDefaults.POKEDEX };
-    // 形态字面量内部会直接引用模块命名空间（t.KALOS / t.POKEDEX / t.MOVES 等），与导出前缀不一定相同。
-    if (!formDefaults.t) formDefaults.t = { KALOS: formDefaults.KALOS, POKEDEX: formDefaults.POKEDEX, MOVES: moves, EVOLUTIONS: evolutions };
+    // 形态字面量内部会直接引用模块命名空间（如 t.KALOS / a.KALOS / t.POKEDEX / t.MOVES）。
+    // 压缩后的别名不固定，从字面量里实际出现的别名注入同一个模块桩，避免 KALOS 形态/超进化被静默丢掉。
+    const aliases = new Set(['t', formPrefix]);
+    for (const m of formsLit.matchAll(/([A-Za-z_$][\w$]*)\.(?:KALOS|POKEDEX|MOVES|EVOLUTIONS)\b/g)) aliases.add(m[1]);
+    for (const alias of aliases) {
+      if (!alias) continue;
+      formDefaults[alias] = { KALOS: formDefaults.KALOS, POKEDEX: formDefaults.POKEDEX, MOVES: moves, EVOLUTIONS: evolutions };
+    }
     try { forms = tEvalSandbox(formsLit, formDefaults); } catch (e) {
       try { forms = tEvalLit(formsLit, formDefaults); } catch (e2) { return; }
     }
