@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.13.2
+// @version      0.14.0
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。对应游戏版本 v0.6.401。
@@ -22,7 +22,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.13.2';
+  const TOOL_VERSION = '0.14.0';
   const GAME_VERSION = '0.6.401';
   const T_FAB_POS_KEY = 'pctool-fab-pos-v1';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
@@ -1110,7 +1110,7 @@
     });
 
     const state = { open: false, tab: 'map', timer: null, mapState: null, luckState: null,
-      team: { loading: false, mode: 'legend', data: null, engine: null, error: '', query: '', zoneId: null, tier: 0,
+      team: { loading: false, mode: 'legend', data: null, engine: null, error: '', query: '', zoneId: null, tier: 0, arceusTypes: [],
         busy: false, busyKind: '', progress: '', result: null, manual: null, custom: [], monQuery: '', msg: '', lendCands: {},
         manualQuery: '', manualPick: null, manualRank: 0, manualShiny: false, virtual: {}, virtualSeq: 0,
         underStart: 1, underResult: tLoadUnderResult(), underMsg: '',
@@ -1220,12 +1220,10 @@
       const maxLevel = data.cfg.MAX_LEVEL || 100;
       let zone = null, tier = T.tier || 0, cap = maxLevel, region = null, cands = [], today = null;
       try {
-        if (mode === 'wb') {
-          zone = tWbZone(); tier = 0; cap = maxLevel;
-          cands = tWbCandidates(save, data, eng, Date.now());
-        } else if (mode === 'wbcap') {
-          zone = tWbCaptureZone(); tier = 0; cap = maxLevel;
-          cands = tEventCandidates(save, cap, null, data, eng);
+        if (mode === 'wbcap') {
+          tier = Math.max(0, Math.min(5, Number(T.tier) || 0));
+          zone = tWbCaptureZone(tier, T.arceusTypes || null, data); cap = maxLevel;
+          cands = tEventCandidates(save, cap, null, data, eng).filter(c => !tIsArceusId(data, c.mon.id));
         } else if (mode === 'bloc') {
           today = tBlocToday(Date.now(), data);
           if (!today) return { error: '未读取到今日宝可方块首领数据，请先进入游戏宝可方块首领页面后重试' };
@@ -1262,6 +1260,7 @@
         const c = tManualCandidate(spec, data, eng, cap);
         if (c && !haveV.has(String(c.mon.uid))) { cands.push(c); haveV.add(String(c.mon.uid)); }
       }
+      if (mode === 'wbcap') cands = cands.filter(c => !tIsArceusId(data, c.mon.id));
       return { T, data, eng, save, zone, tier, cap, region, cands, mode, today, candMap: new Map(cands.map(c => [c.mon.uid, c])) };
     }
     // 清理团队模式里已经失效的好友借出宝可梦（当天被传说战/团体战/地下派遣等占用，或已不在读取缓存中），
@@ -1515,7 +1514,7 @@
       if (modeSel) modeSel.addEventListener('change', () => {
         T.mode = modeSel.value;
         T.query = ''; T.result = null; T.manual = null; T.custom = []; T.virtual = {}; T.manualQuery = ''; T.manualPick = null; T.msg = ''; T.monQuery = ''; T.lendCands = {};
-        if (T.mode === 'wb' || T.mode === 'wbcap') { T.zoneId = 493; T.tier = 0; }
+        if (T.mode === 'wbcap') { T.zoneId = 493; T.tier = 0; T.arceusTypes = tArceusWeeklyTypes(readSave()); }
         else if (T.mode === 'bloc') { T.zoneId = 0; T.tier = 0; }
         else if (T.mode === 'mega') { const wk = weeklyBossInfo(Date.now()); T.zoneId = wk.open ? wk.boss : wk.nextBoss; T.tier = 1; }
         else { T.zoneId = null; T.tier = 0; }
@@ -1553,7 +1552,7 @@
       if (zsel) zsel.addEventListener('change', () => {
         T.zoneId = Number(zsel.value) || null;
         T.tier = T.mode === 'mega' ? 1 : 0;
-        if (T.mode !== 'mega' && T.mode !== 'legend') T.tier = 0;
+        if (T.mode !== 'mega' && T.mode !== 'legend' && T.mode !== 'wbcap') T.tier = 0;
         T.result = null; T.manual = null; T.custom = []; T.virtual = {}; T.manualQuery = ''; T.manualPick = null; T.msg = ''; T.monQuery = ''; T.lendCands = {};
         renderTeamBody();
       });
@@ -1563,15 +1562,26 @@
         T.result = null; T.manual = null; T.msg = '';
         renderTeamBody();
       });
+      body.querySelectorAll('.pct-arceus-type').forEach(sel => {
+        sel.addEventListener('change', () => {
+          const arr = Array.isArray(T.arceusTypes) ? T.arceusTypes.slice(0, 3) : [];
+          while (arr.length < 3) arr.push('');
+          arr[Number(sel.dataset.idx) || 0] = sel.value || '';
+          T.arceusTypes = arr;
+          T.result = null; T.manual = null; T.msg = '';
+          renderTeamBody();
+        });
+      });
       const cur = body.querySelector('[data-act="team-current"]');
       if (cur) cur.onclick = () => {
         if ((T.mode || 'legend') === 'weather') { T.msg = '天气超级团体战没有选队页，请用“读取当前冒险队伍”。'; renderTeamBody(); return; }
         const r = tDetectOpenLegend(data);
         if (!r) { T.msg = '没有检测到当前打开的战斗选队窗口（请打开选队窗口或地图详情页）。'; renderTeamBody(); return; }
-        const dmode = r.mode || (r.zone.wb ? 'wb' : ((data.legends?.megaZones || []).some(x => x.id === r.zone.id) ? 'mega' : 'legend'));
+        const dmode = r.mode || (r.zone.wb ? 'wbcap' : ((data.legends?.megaZones || []).some(x => x.id === r.zone.id) ? 'mega' : 'legend'));
         T.mode = dmode;
         T.zoneId = dmode === 'bloc' ? 0 : r.zone.id;
-        T.tier = (dmode === 'wb' || dmode === 'wbcap' || dmode === 'bloc') ? 0 : (r.tier || (dmode === 'mega' ? 1 : 0));
+        T.tier = (dmode === 'bloc') ? 0 : (r.tier || (dmode === 'mega' ? 1 : 0));
+        if (dmode === 'wbcap') T.arceusTypes = tArceusWeeklyTypes(readSave());
         T.query = '';
         T.result = null; T.manual = null; T.custom = []; T.virtual = {}; T.manualQuery = ''; T.manualPick = null; T.msg = '已选择当前打开的' + tModeLabel(dmode) + '（' + r.label + '）。'; T.lendCands = {};
         renderTeamBody();
@@ -1610,11 +1620,12 @@
         T.lendCands = nextLend;
         const det = tDetectOpenLegend(data);
         if (det) {
-          const dmode = det.mode || (det.zone.wb ? 'wb' : (det.zone.bloc ? 'bloc' : ((data.legends?.megaZones || []).some(x => x.id === det.zone.id) ? 'mega' : 'legend')));
-          const dtier = (dmode === 'wb' || dmode === 'wbcap' || dmode === 'bloc') ? 0 : (det.tier || (dmode === 'mega' ? 1 : 0));
+          const dmode = det.mode || (det.zone.wb ? 'wbcap' : (det.zone.bloc ? 'bloc' : ((data.legends?.megaZones || []).some(x => x.id === det.zone.id) ? 'mega' : 'legend')));
+          const dtier = (dmode === 'bloc') ? 0 : (det.tier || (dmode === 'mega' ? 1 : 0));
           const dzid = dmode === 'bloc' ? 0 : det.zone.id;
           if ((T.mode || 'legend') !== dmode || dzid !== T.zoneId || dtier !== (T.tier || 0)) {
             T.mode = dmode; T.zoneId = dzid; T.tier = dtier;
+            if (dmode === 'wbcap') T.arceusTypes = tArceusWeeklyTypes(readSave());
             T.result = null; T.manual = null; T.virtual = {}; T.manualQuery = ''; T.manualPick = null; T.msg = '';
             ctx = teamCtx();
             if (ctx.error) { T.msg = ctx.error; renderTeamBody(); return; }
@@ -1662,7 +1673,7 @@
         }
         let odds = null;
         if (ctx.mode === 'wb') odds = tWbPlan(picked, ctx.data, ctx.eng, 1, 1);
-        else if (ctx.mode === 'wbcap') odds = await tLegendOddsAsync(ctx.zone, 0, picked, ctx.eng, ctx.data, ctx.save, 300);
+        else if (ctx.mode === 'wbcap') odds = await tLegendOddsAsync(ctx.zone, ctx.tier || 0, picked, ctx.eng, ctx.data, ctx.save, 300);
         else if (ctx.mode === 'bloc') odds = tBlocOdds(picked, ctx.data, ctx.eng, ctx.today, ctx.save);
         else if (ctx.mode === 'weather') odds = await tWeatherOddsAsync(ctx.zone, picked, ctx.eng, ctx.data, ctx.save, 300);
         else odds = await tLegendOddsAsync(ctx.zone, ctx.tier, picked, ctx.eng, ctx.data, ctx.save, 300);
@@ -1757,10 +1768,10 @@
               if (!picked.length) throw new Error('没有找到合适的阵容');
               odds = tWbPlan(picked, data, eng, 1, 1);
             } else if (ctx.mode === 'wbcap') {
-              picked = await tSearchLegendTeamAsync(ctx.cands, ctx.zone, 0, eng, data, 'balanced', size, ctx.save, opts);
+              picked = await tSearchLegendTeamAsync(ctx.cands, ctx.zone, ctx.tier || 0, eng, data, 'balanced', size, ctx.save, opts);
               if (!picked.length) throw new Error('没有找到合适的阵容');
               setProgress({ pct: 95, text: '独立模拟复核 300 场…' });
-              odds = await tLegendOddsAsync(ctx.zone, 0, picked, eng, data, ctx.save, 300, compareSeeds);
+              odds = await tLegendOddsAsync(ctx.zone, ctx.tier || 0, picked, eng, data, ctx.save, 300, compareSeeds);
             } else if (ctx.mode === 'bloc') {
               picked = tBlocSearchTeam(ctx.cands, data, eng, ctx.today, ctx.save, { startUids, onProgress: setProgress, budgetMs: 4500 });
               if (!picked.length) throw new Error('没有找到合适的阵容');
@@ -1791,7 +1802,7 @@
                 const recCmp = odds;
                 const customCmp = ctx.mode === 'weather'
                   ? await tWeatherOddsAsync(ctx.zone, customTeam, eng, data, ctx.save, 300, { seeds: compareSeeds })
-                  : await tLegendOddsAsync(ctx.zone, ctx.mode === 'wbcap' ? 0 : ctx.tier, customTeam, eng, data, ctx.save, 300, compareSeeds);
+                  : await tLegendOddsAsync(ctx.zone, ctx.tier, customTeam, eng, data, ctx.save, 300, compareSeeds);
                 if (recCmp && customCmp) {
                   compare = {
                     recWins: recCmp.wins, recRuns: recCmp.runs, recWinChance: recCmp.winChance, recRounds: recCmp.rounds,
@@ -3652,7 +3663,16 @@
       }
     }
     if (!roamZones) roamZones = ROAM_ZONES_FALLBACK.map(z => ({ ...z }));
-    return { zones, elite, elitePower, elitePowerBounds, eliteAdj, eliteChroma, megaZones, roamZones };
+    let wbZone = null;
+    const wbAt = src.indexOf('{id:493,wb:');
+    if (wbAt >= 0) {
+      try {
+        const v = tEvalSandbox(tLiteralAt(src, wbAt), legendDefaults);
+        if (v && v.wb && v.id === 493) wbZone = v;
+      } catch (e) {}
+    }
+    if (!wbZone) wbZone = { id: 493, wb: true, arena: 'sinnoh-arceus-sommet', hp: 3.9, power: .48, region: 'sinnoh', dex: [387, 493], zone: 'Salle Originelle', bg: 'mountain', weather: null, level: 100, burst: 'judgment' };
+    return { zones, elite, elitePower, elitePowerBounds, eliteAdj, eliteChroma, megaZones, roamZones, wbZone };
   }
 
   function tBuildLearnAll(data) {
@@ -4037,10 +4057,41 @@
     };
     const ctxOf = () => state.ctx || {};
     const setContext = ctx => { state.ctx = ctx || null; };
-    const setSave = save => { state.save = save || null; };
+    let arceusBonusMemo = null;
+    const setSave = save => {
+      state.save = save || null;
+      arceusBonusMemo = null;
+    };
     const getSave = () => {
       if (state.save) return state.save;
       try { return typeof readSave === 'function' ? (readSave() || {}) : {}; } catch (e) { return {}; }
+    };
+    const isArceusId = id => +id === 493 || +(species[id] && species[id].formBase) === 493;
+    const arceusFormForType = type => {
+      const key = String(type == null ? '' : type).toLowerCase();
+      if (!key || key === 'normal') return 493;
+      for (const sp of Object.values(species)) {
+        if (sp && +sp.formBase === 493 && (sp.plate === key || (Array.isArray(sp.types) && sp.types.includes(key)))) return sp.id;
+      }
+      return null;
+    };
+    const arceusBonusValue = () => {
+      if (arceusBonusMemo != null) return arceusBonusMemo;
+      const seen = new Set();
+      for (const m of tAllOwnedMons(getSave())) {
+        if (!m || !isArceusId(m.id)) continue;
+        if (clamp(Math.floor(+m.rank || 0), 0, 5) >= 5) seen.add(+m.id);
+      }
+      const total = 18;
+      const count = Math.min(total, seen.size);
+      arceusBonusMemo = count >= total
+        ? +(cfg.ARCEUS_ALL_STAT ?? .2)
+        : count * +(cfg.ARCEUS_FORM_STAT ?? .01);
+      return arceusBonusMemo;
+    };
+    const arceusBonus = mon => {
+      if (!mon || mon.foe || !isArceusId(mon.id)) return 0;
+      return arceusBonusValue();
     };
     const isMine = mon => {
       if (!mon) return false;
@@ -4134,7 +4185,7 @@
       const sm = Math.pow(cfg.UNDERGROUND?.RANK_STAT ?? 1.15, raw ? rankOf(mon) : fightRank(mon));
       const shinyMul = 1 + Ms(mon);
       const extra = +mon.statMult || 1;
-      const baseMult = shinyMul * extra * sm;
+      const baseMult = shinyMul * extra * sm * (raw ? 1 : 1 + arceusBonus(mon));
       const out = {};
       out.hp = Math.floor((Math.floor(2 * sp.stats.hp * l / 100) + l + 10) * baseMult);
       for (const k of ['atk', 'def', 'spa', 'spd', 'spe']) {
@@ -4400,7 +4451,23 @@
       return hit;
     };
     const _n = (mon, dmg) => {
-      mon.hp = Math.max(0, curHp(mon) - dmg);
+      let hp = Math.max(0, curHp(mon) - dmg);
+      // 精英阿尔宙斯的三阶段：血量到达 1/3、2/3 阶段线时切换形态，切换前不会死亡。
+      if (dmg > 0 && mon.trioForms && mon.ph != null && mon.ph < mon.trioForms.length - 1) {
+        const mx = maxHp(mon);
+        const line = Math.max(1, Math.round(mx * (1 - (mon.ph + 1) / mon.trioForms.length)));
+        if (hp <= line) {
+          hp = line;
+          mon.ph++;
+          mon.id = mon.trioForms[mon.ph];
+          mon.types = species[mon.id]?.types || mon.types;
+          if (battleCache) {
+            battleCache.stats.delete(mon);
+            battleCache.hp.delete(mon);
+          }
+        }
+      }
+      mon.hp = hp;
       if (dmg > 0 && mon.mask) { delete mon.mask; mon.unmasked = true; }
       return mon.hp;
     };
@@ -4693,10 +4760,15 @@
       };
       if (full) {
         boss.rage = 0;
+        let burstKey = ct.burst;
+        if (boss.trioForms && boss.trioTypes && boss.trioTypes[boss.ph]) {
+          const formMove = 'judgment-' + boss.trioTypes[boss.ph];
+          if (moves[formMove]) burstKey = formMove;
+        }
         for (const t of allies) {
           const ttypes = species[t.id]?.types || [];
-          const immune = ct.burst && moves[ct.burst] ? gs(moves[ct.burst].type, ttypes, true) === 0 : false;
-          const mv = (ct.burst && !immune) ? wr(boss, t, ct.burst) : Rt(boss, immune ? t : allies);
+          const immune = burstKey && moves[burstKey] ? gs(moves[burstKey].type, ttypes, true) === 0 : false;
+          const mv = (burstKey && !immune) ? wr(boss, t, burstKey) : Rt(boss, immune ? t : allies);
           strike(t, mv, baseMult * (LZ.BURST ?? 1));
         }
       } else {
@@ -4720,6 +4792,74 @@
       const l = +mon.level || 1;
       const one = k => Math.floor((Math.floor(2 * sp.stats[k] * l / 100) + 5) * sm);
       return Math.max(one('atk'), one('spa'));
+    };
+    // 阿尔宙斯战斗开始时的形态选择（与游戏 Ws/Aa 同思路：比较对当前敌人的输出与承伤，当前形态有 0.05 偏置）。
+    const arceusFaces = mon => {
+      const out = [], seen = new Set();
+      const add = id => {
+        const n = +id;
+        if (!isArceusId(n) || seen.has(n)) return;
+        seen.add(n); out.push(n);
+      };
+      if (mon && isArceusId(mon.id)) add(mon.id);
+      const save = getSave();
+      if (save && Array.isArray(save.mons)) {
+        const away = tAwayUids(save);
+        for (const m of save.mons) {
+          if (!m || tIsBorrowedMon(m) || away.has(m.uid)) continue;
+          if (!!m.shiny !== !!mon.shiny) continue;
+          add(m.id);
+        }
+      }
+      return out;
+    };
+    const arceusMoveScore = (att, def) => {
+      const sp = species[att.id] || {};
+      const stA = statsOf(att), stD = statsOf(def);
+      const defTypes = species[def.id]?.types || [];
+      let best = 0;
+      for (const [lv, key] of learnOf(att)) {
+        if (lv > att.level || black(key)) continue;
+        const mv = moves[key];
+        if (!mv || movePower(key, att) <= 0) continue;
+        const eff = gs(mv.type, defTypes, true);
+        if (eff === 0) continue;
+        const stab = (sp.types || []).includes(mv.type) ? 1.5 : 1;
+        const stat = mv.cat === 'spec' ? stA.spa : stA.atk;
+        best = Math.max(best, movePower(key, att) * stab * eff * stat);
+      }
+      return best;
+    };
+    const arceusFormScore = (mon, id, enemies) => {
+      const test = { ...mon, id, types: species[id]?.types || mon.types };
+      const myHp = Math.max(1, maxHp(test));
+      let score = 0;
+      for (const e of enemies) {
+        const out = arceusMoveScore(test, e);
+        score += Math.log1p(out / Math.max(1, maxHp(e)));
+        const inc = arceusMoveScore(e, test);
+        score -= 1.5 * Math.log1p(inc / myHp);
+      }
+      return score;
+    };
+    const maybeSwitchArceus = (mon, enemies) => {
+      if (!mon || !isArceusId(mon.id) || !enemies || !enemies.length) return;
+      const ids = arceusFaces(mon);
+      if (ids.length < 2) return;
+      let best = mon.id, bestScore = arceusFormScore(mon, mon.id, enemies) + .05;
+      for (const id of ids) {
+        if (id === mon.id) continue;
+        const sc = arceusFormScore(mon, id, enemies);
+        if (sc > bestScore) { best = id; bestScore = sc; }
+      }
+      if (best !== mon.id) {
+        mon.id = best;
+        mon.types = species[best]?.types || mon.types;
+        if (battleCache) {
+          battleCache.stats.delete(mon);
+          battleCache.hp.delete(mon);
+        }
+      }
     };
     const runOne = (team, setup, seed) => {
       const prevCtx = state.ctx;
@@ -4764,9 +4904,38 @@
       if (setup.bossExtra) Object.assign(b, setup.bossExtra);
       if (setup.rageMax != null) { b.rageMax = setup.rageMax; b.rage = 0; }
       b.hpMult = setup.hpMult != null ? setup.hpMult : 1;
-      const bossMax = maxHp(b);
+      let bossMax = maxHp(b);
       b.hp = bossMax;
+      // 精英阿尔宙斯每周三种属性：每场随机顺序，按阶段切换形态。
+      const trio = (setup.trioTypes || [])
+        .map(t => String(t == null ? '' : t).toLowerCase())
+        .filter(t => arceusFormForType(t) != null);
+      const trioForms = [];
+      for (const t of trio) {
+        const id = arceusFormForType(t);
+        if (id != null && !trioForms.includes(id)) trioForms.push(id);
+      }
+      if (trioForms.length === 3) {
+        for (let i = trioForms.length - 1; i > 0; i--) {
+          const j = Math.floor(rnd() * (i + 1));
+          [trioForms[i], trioForms[j]] = [trioForms[j], trioForms[i]];
+        }
+        b.trioForms = trioForms;
+        b.trioTypes = trioForms.map(id => {
+          const sp = species[id];
+          const plate = sp && sp.plate ? sp.plate : (sp && sp.types && sp.types[0]);
+          return plate || 'normal';
+        });
+        b.ph = 0;
+        b.id = b.trioForms[0];
+        b.types = species[b.id]?.types || b.types;
+        battleCache.stats.delete(b);
+        battleCache.hp.delete(b);
+        bossMax = maxHp(b);
+        b.hp = bossMax;
+      }
       battle.enemies.push(b);
+      for (const a of battle.allies) maybeSwitchArceus(a, battle.enemies);
       const aliveAllies = () => battle.allies.filter(a => a.hp > 0);
       const allyDead = () => aliveAllies().length === 0;
       let guard = 0;
@@ -4919,6 +5088,7 @@
         if (!living.length) return false;
         if (!active || active.hp <= 0) active = autoSwitch ? underPick(living, enemy) : living[0];
         const battle = { kind: 'trainer', power: 1, zoneId: null, zoneData: null, boss: false, gym: null, calm: 0, turn: 0, allies, enemies: [enemy] };
+        for (const a of allies) if (a.hp > 0) maybeSwitchArceus(a, [enemy]);
         let guard = 0;
         while (enemy.hp > 0) {
           living = allies.filter(a => a.hp > 0);
@@ -4993,18 +5163,24 @@
       setContext, setSave, getState: () => state, lvl, rankOf, fightRank, statsOf, maxHp, curHp,
       typeEff: gs, typeEffRaw, gs, movePower, powerFactor, moveAcc, minPower, hitPowers,
       learnOf, learnset: learnset, bestMove, bestMoveAgainst, Rt, hs, statusCanGet, statusEffectOf,
-      statusResist, weatherMult, shinyStat, regionShinyDex, runOne, defaultMove, wbPower, runUnderNodes, runUnderNodesGen
+      statusResist, weatherMult, shinyStat, regionShinyDex, runOne, defaultMove, wbPower, runUnderNodes, runUnderNodesGen,
+      isArceusId, arceusFormForType, arceusBonus
     };
   }
 
   /* ---------------- 配队候选与模拟 ---------------- */
   const tNativeRegion = region => region === 'kanto2' ? 'johto' : (region || 'kanto');
   const tIsLegendary = candidate => !!(candidate.species.legendary || candidate.species.mythical);
-  const tEventSpeciesKey = (candidate, elite = false) => candidate.species.mega
-    ? 'mega'
-    : candidate.species.singleBattleSpecies
-    ? 'family:' + candidate.species.singleBattleSpecies
-    : (elite ? 'species:' : candidate.proj.shiny ? 'shiny:' : 'normal:') + candidate.species.id;
+  const tEventSpeciesKey = (candidate, elite = false) => {
+    const sp = candidate.species;
+    if (sp.mega) return 'mega';
+    if (sp.singleBattleSpecies) {
+      // 阿尔宙斯所有形态视为同一只，但异色另算（普通与异色可各上 1 只）。
+      if (+sp.singleBattleSpecies === 493) return (candidate.proj.shiny ? 'shiny:' : 'normal:') + 'family:493';
+      return 'family:' + sp.singleBattleSpecies;
+    }
+    return (elite ? 'species:' : candidate.proj.shiny ? 'shiny:' : 'normal:') + sp.id;
+  };
   function tIncompatiblePair(a, b, data) {
     return (data.cfg.TEAM_APART || []).some(([id, others]) =>
       (a.mon.id === id && others.includes(b.mon.id)) || (b.mon.id === id && others.includes(a.mon.id)));
@@ -5013,6 +5189,9 @@
     // 活动选队页规则：普通模式每队最多 1 只好友借出的宝可梦（地下列表另有 tUnderTeamBorrowOk 校验）。
     const isLent = c => !!(c && (c.borrowed || (c.mon && tIsBorrowedMon(c.mon))));
     if (isLent(candidate) && (team || []).some(isLent)) return false;
+    // 游戏规则：所有形态都算作同一只阿尔宙斯（异色另算），同异色不能同时上阵，地下/冒险一致。
+    if (tIsArceusId(data, candidate.mon && candidate.mon.id) && (team || []).some(m => m && m.mon
+      && tIsArceusId(data, m.mon.id) && !!m.mon.shiny === !!candidate.mon.shiny)) return false;
     if (tier && tIsLegendary(candidate) && team.filter(tIsLegendary).length >= (data.cfg.ELITE?.LEGENDS ?? 1)) return false;
     const key = tEventSpeciesKey(candidate, !!tier);
     return team.every(member => member.mon.uid !== candidate.mon.uid
@@ -5202,7 +5381,8 @@
     let chroma = false;
     let mcap = false;
     let realTier = eliteTier;
-    if (realTier === 6) { realTier = 5; chroma = true; }
+    if (isWbCap) realTier = Math.max(0, Math.min(5, realTier));
+    else if (realTier === 6) { realTier = 5; chroma = true; }
     else if (realTier === 7) { realTier = 1; mcap = true; }
     else if (realTier > 5) realTier = 5;
     const isElite = realTier > 0;
@@ -5223,11 +5403,44 @@
     if (chroma && cfg.ELITE?.CHROMA?.STAT != null && +cfg.ELITE.CHROMA.STAT >= 0) bossMon.sb = (+cfg.ELITE.CHROMA.STAT) * 100;
     if (isElite) { bossMon.rank = realTier; bossMon.elite = realTier; }
     const aura = (isElite || zroam) ? 1 : tLegendAura(team, data);
+    // 阿尔宙斯精英：优先使用存档记录的每周三属性与 hpx（与游戏 WorldBoss.trioHp 一致）。
+    const wbTrioExplicit = isWbCap ? (() => {
+      const out = [];
+      for (const raw of (Array.isArray(zone.arceusTypes) ? zone.arceusTypes : [])) {
+        const key = String(raw == null ? '' : raw).toLowerCase();
+        if (key && !out.includes(key) && (data.chart?.[key] != null || key === 'normal')) out.push(key);
+      }
+      if (out.length < 3) for (const key of tArceusWeeklyTypes(save)) {
+        if (key && !out.includes(key) && (data.chart?.[key] != null || key === 'normal')) out.push(key);
+      }
+      return out.length === 3 ? out.slice(0, 3) : null;
+    })() : null;
     let hpPower, powerKnob;
     if (isElite) {
-      const kn = tEliteKnobs(zone, realTier, chroma, data);
-      hpPower = kn.hp;
-      powerKnob = kn.power;
+      if (isWbCap) {
+        const E = cfg.ELITE || {};
+        const adjTable = data.legends?.eliteAdj || {};
+        const adj = (adjTable[493] || adjTable[zone.chromaOf] || [])[realTier - 1] || [1, 1];
+        const chTable = data.legends?.eliteChroma || {};
+        const ch = chroma ? ((chTable[493] || chTable[zone.chromaOf] || [])[realTier - 1] || [1, 1]) : [1, 1];
+        const tt = [1.6, 1.41, 1.25, 1.11, 1];
+        const pe = [.505, .618, .767, .883, 1];
+        if (wbTrioExplicit) {
+          // 游戏 ct：Et.wb && trio() 时 hp/hpx[1]*tt[tier-1]、power=BASE.power*hpx[3]*pe[tier-1]。
+          const rawHpx = (save?.wb?.fight?.hpx || save?.wb?.second?.hpx);
+          const hpx = Array.isArray(rawHpx) && rawHpx.length >= 4
+            ? rawHpx.slice(0, 4).map(v => +v || 0) : [1.28, 1.64, 1.18, 1.27];
+          hpPower = (hpx[1] || 1.64) * tt[Math.min(4, realTier - 1)];
+          powerKnob = (E.BASE?.power ?? 1) * (hpx[3] || 1.27) * pe[Math.min(4, realTier - 1)];
+        } else {
+          hpPower = (E.BASE?.hp ?? 2.7) * adj[0] * ch[0] * (E.HP?.[realTier] ?? 1) * tt[Math.min(4, realTier - 1)];
+          powerKnob = (E.BASE?.power ?? 1) * adj[1] * ch[1] * (E.POWER?.[realTier] ?? 1) * pe[Math.min(4, realTier - 1)];
+        }
+      } else {
+        const kn = tEliteKnobs(zone, realTier, chroma, data);
+        hpPower = kn.hp;
+        powerKnob = kn.power;
+      }
     } else if (isRoamWild) {
       hpPower = cfg.LEGEND_ZONE?.ROAM_HP ?? 4;
       powerKnob = cfg.LEGEND_ZONE?.ROAM_POWER ?? .6;
@@ -5248,9 +5461,11 @@
     // 与游戏一致：区域自带 weatherDamage 时优先使用（如超级超梦 X/Y 的精神场域、超级蒂安希的沙暴），
     // 否则回退到天气类型表（天气超级团体战等只有天气键、没有区域覆盖的场景）。
     const weatherDamage = zone.weatherDamage || weatherType?.damage || null;
-    const zoneData = data.legends?.zones?.find(z => z.id === zone.id)
-      || (data.legends?.roamZones || []).find(z => z.id === zone.id)
-      || (data.legends?.megaZones || []).find(z => z.id === zone.id) || null;
+    const zoneData = isWbCap
+      ? (data.legends?.wbZone || null)
+      : (data.legends?.zones?.find(z => z.id === zone.id)
+        || (data.legends?.roamZones || []).find(z => z.id === zone.id)
+        || (data.legends?.megaZones || []).find(z => z.id === zone.id) || null);
     // 与游戏夜晚加成规则一致（WEATHER.nightHere）：
     // - 传说区区域自带 night 标记、when==='night' 或 moon（满月/新月）时，该区域战斗始终享受夜晚加成（不论当前本地时间）；
     // - 其他传说区 / 超级团体战 / 天气战 / 世界 Boss 战斗不享受夜晚加成；
@@ -5277,18 +5492,25 @@
       save: save || null
     };
     if (isWbCap) {
-      const z493 = data.legends?.zones?.find(z => z.id === 493)
-        || { id: 493, wb: true, arena: 'sinnoh-arceus-sommet', hp: 3.9, power: .8, region: 'sinnoh', dex: [387, 493], zone: 'Salle Originelle', bg: 'mountain', weather: null, level: 100, burst: 'judgment' };
+      const z493 = data.legends?.wbZone
+        || { id: 493, wb: true, arena: 'sinnoh-arceus-sommet', hp: 3.9, power: .48, region: 'sinnoh', dex: [387, 493], zone: 'Salle Originelle', bg: 'mountain', weather: null, level: 100, burst: 'judgment' };
       setup.zoneId = 493;
       setup.zoneData = z493;
       setup.advZone = true;
-      setup.eliteTier = 0;
-      setup.power = (zone.power ?? z493.power ?? 0.8) * aura * aura;
-      setup.hpMult = slotsFactor * (zone.hp ?? z493.hp ?? 3.9) * aura;
       setup.rageMax = cfg.LEGEND_ZONE?.RAGE ?? 8;
       setup.levelCap = 100;
       setup.weather = null;
       setup.weatherDamage = null;
+      if (isElite) {
+        setup.eliteTier = realTier;
+        setup.power = powerKnob;
+        setup.hpMult = slotsFactor * hpPower;
+        setup.trioTypes = wbTrioExplicit;
+      } else {
+        setup.eliteTier = 0;
+        setup.power = (zone.power ?? z493.power ?? .48) * aura * aura;
+        setup.hpMult = slotsFactor * (zone.hp ?? z493.hp ?? 3.9) * aura;
+      }
     }
     if (isElite) setup.eliteTier = realTier;
     eng.setSave(save || null);
@@ -5347,7 +5569,10 @@
     const buffEntry = save?.buffs?.capture;
     const buff = buffEntry && buffEntry.until > Date.now()
       ? (cfg.BUFF_BERRIES?.[buffEntry.key]?.mult ?? 1) : 1;
-    if (setup.isWbCap || zone.wbCapture) return cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH ?? 0.01;
+    if (setup.isWbCap || zone.wbCapture) {
+      if ((+tier || 0) > 0) return null;
+      return cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH ?? 0.01;
+    }
     if ((+tier || 0) === 7 || (+tier || 0) === 6) {
       const base = cfg.ELITE?.CHROMA?.CATCH ?? 0.01;
       const pity = cfg.MEGA_RAID?.PITY;
@@ -5372,10 +5597,13 @@
       const r = eng.runOne(team, setup.setup, seeds ? seeds[i % seeds.length] : undefined);
       if (r.win) { wins++; roundsSum += r.rounds; }
     }
+    const pShinyCatch = ((+tier || 0) === 5 && (setup.isWbCap || zone.wbCapture))
+      ? (data.cfg?.ELITE?.CHROMA?.CATCH ?? 0.01) : null;
     return {
       wins, runs: n, winChance: wins / n,
       rounds: wins ? Math.round(roundsSum / wins * 10) / 10 : 0,
-      pCatch: tLegendCaptureProb(zone, tier, setup, data, save)
+      pCatch: tLegendCaptureProb(zone, tier, setup, data, save),
+      pShinyCatch
     };
   }
   async function tLegendOddsAsync(zone, tier, team, eng, data, save, runs = 300, seeds = null) {
@@ -5388,10 +5616,13 @@
       const r = eng.runOne(team, setup.setup, seeds ? seeds[i % seeds.length] : undefined);
       if (r.win) { wins++; roundsSum += r.rounds; }
     }
+    const pShinyCatch = ((+tier || 0) === 5 && (setup.isWbCap || zone.wbCapture))
+      ? (data.cfg?.ELITE?.CHROMA?.CATCH ?? 0.01) : null;
     return {
       wins, runs: n, winChance: wins / n,
       rounds: wins ? Math.round(roundsSum / wins * 10) / 10 : 0,
-      pCatch: tLegendCaptureProb(zone, tier, setup, data, save)
+      pCatch: tLegendCaptureProb(zone, tier, setup, data, save),
+      pShinyCatch
     };
   }
   function tSimulateLegend(team, boss, eng, profiles) {
@@ -5967,8 +6198,38 @@
   }
 
   /* ---------------- 阿尔宙斯捕捉战 ---------------- */
-  function tWbCaptureZone() {
-    return { id: 493, wb: true, wbCapture: true, historyKey: 'zone:493', level: 100, hp: 3.9, power: 0.8, burst: 'judgment', region: null };
+  function tIsArceusId(data, id) {
+    if (+id === 493) return true;
+    const sp = data?.species?.[id];
+    return !!(sp && +sp.formBase === 493);
+  }
+  function tArceusWeeklyTypes(save) {
+    const wb = save && save.wb;
+    if (!wb || typeof wb !== 'object') return [];
+    for (const cand of [wb.fight && wb.fight.types, wb.second && wb.second.types]) {
+      if (!Array.isArray(cand)) continue;
+      const out = [];
+      for (const t of cand) {
+        const key = String(t == null ? '' : t).toLowerCase();
+        if (key && !out.includes(key)) out.push(key);
+      }
+      if (out.length) return out.slice(0, 3);
+    }
+    return [];
+  }
+  function tWbCaptureZone(tier = 0, types = null, data = null) {
+    const fallback = { id: 493, wb: true, arena: 'sinnoh-arceus-sommet', hp: 3.9, power: .48, region: 'sinnoh', dex: [387, 493], zone: 'Salle Originelle', bg: 'mountain', weather: null, level: 100, burst: 'judgment' };
+    const z = (data && data.legends && data.legends.wbZone) || fallback;
+    const t = Math.max(0, Math.min(5, Math.round(+tier || 0)));
+    const valid = new Set(Object.keys((data && data.chart) || {}));
+    const list = [];
+    for (const raw of (Array.isArray(types) ? types : [])) {
+      const key = String(raw == null ? '' : raw).toLowerCase();
+      if (!key || (valid.size && !valid.has(key)) || list.includes(key)) continue;
+      list.push(key);
+      if (list.length >= 3) break;
+    }
+    return { ...fallback, ...z, wb: true, wbCapture: true, wbCaptureTier: t, arceusTypes: list, historyKey: 'zone:493', level: 100 };
   }
 
   /* ---------------- 宝可方块首领 ---------------- */
@@ -8287,6 +8548,7 @@
   }
   function tZoneTiers(zone, data, save) {
     if (!zone) return [0];
+    if (zone.wbCapture) return [0, 1, 2, 3, 4, 5];
     const hasChroma = data?.cfg?.ELITE?.CHROMA?.ON !== false;
     if (tZoneIsMega(data, zone)) return hasChroma ? [7, 1, 2, 3, 4, 5, 6] : [7, 1, 2, 3, 4, 5];
     if (zone.roam && !tOwnsRoamLegend(save, zone, data)) return [0];
@@ -8370,7 +8632,7 @@
           const today = tBlocToday(Date.now(), data);
           return { zone: tBlocZone(today), tier: 0, mode: 'bloc', label: '选队窗口' };
         }
-        if (/攻击队伍|Équipe de l'attaque/i.test(txt)) return { zone: tWbZone(), tier: 0, mode: 'wb', label: '选队窗口' };
+        if (/攻击队伍|Équipe de l'attaque/i.test(txt)) return null; // 旧世界 Boss 攻击入口已移除
         let id = null;
         for (const img of head.querySelectorAll('img[data-id]')) {
           if (img.closest && img.closest('[data-pcopt]')) continue;
@@ -8379,7 +8641,10 @@
         }
         let zone = id ? tFindZone(data, id) : tZoneFromText(txt, data);
         if (zone) {
-          if (zone.wb) return { zone: tWbCaptureZone(), tier: 0, mode: 'wbcap', label: '选队窗口' };
+          if (zone.wb) {
+            const wt = tTextTier(txt, zone, data);
+            return { zone: tWbCaptureZone(wt, null, data), tier: wt, mode: 'wbcap', label: '选队窗口' };
+          }
           const detTier = tTextTier(txt, zone, data);
           if (tZoneIsMega(data, zone)) return { zone, tier: detTier || 1, mode: 'mega', label: '选队窗口' };
           return { zone, tier: detTier, mode: 'legend', label: '选队窗口' };
@@ -8442,7 +8707,8 @@
     if (!odds.wins) return odds.runs + ' 次模拟未取胜';
     const rate = Math.round(odds.winChance * 1000) / 10;
     return '模拟胜率 ' + rate + '%（' + odds.wins + '/' + odds.runs + '） · 取胜平均 ' + odds.rounds + ' 回合'
-      + (odds.pCatch == null ? '' : ' · 单次捕获率 ' + (odds.pCatch * 100).toFixed(1) + '%');
+      + (odds.pCatch == null ? '' : ' · 单次捕获率 ' + (odds.pCatch * 100).toFixed(1) + '%')
+      + (odds.pShinyCatch == null ? '' : ' · 胜利后异色捕获率 ' + (odds.pShinyCatch * 100).toFixed(1) + '%');
   }
 
   function tRankOf(m) {
@@ -8473,7 +8739,7 @@
     return { uid, id: m.id, name: tNameOf(m.id, data), level: m.level, rank: tRankOf(m), shiny: !!m.shiny, missing: !sp, note: tRecallNote(save, uid) };
   }
   function tModeLabel(mode) {
-    return mode === 'wb' ? '世界Boss' : mode === 'wbcap' ? '阿尔宙斯捕捉战' : mode === 'bloc' ? '宝可方块首领'
+    return mode === 'wb' ? '世界Boss' : mode === 'wbcap' ? '阿尔宙斯（捕捉/精英）' : mode === 'bloc' ? '宝可方块首领'
       : mode === 'mega' ? '传说超级团体战' : mode === 'weather' ? '天气超级团体战' : mode === 'under' ? '地下通道' : '传说战';
   }
   function tWeatherRaidText(r, data) {
@@ -8484,7 +8750,7 @@
     const q = (T.query || '').trim().toLowerCase();
     const mode = T.mode || 'legend';
     if (mode === 'wb') return '<option value="493" selected>阿尔宙斯 · 世界Boss</option>';
-    if (mode === 'wbcap') return '<option value="493" selected>阿尔宙斯 · 捕捉战</option>';
+    if (mode === 'wbcap') return '<option value="493" selected>阿尔宙斯 · 捕捉 / 精英</option>';
     if (mode === 'bloc') {
       const today = tBlocToday(Date.now(), data);
       if (!today) return '<option value="" selected>未读取到今日宝可方块首领（请先进入游戏宝可方块首领页面）</option>';
@@ -8564,9 +8830,22 @@
       let lab;
       if (n === 7) lab = '捕获阶段（精英1数值 · 1%）';
       else if (n === 6) lab = '闪光捕获（1%）';
-      else if (n === 0) lab = (zone && zone.roam && tiers.length === 1) ? '游走（捕获率 4%）' : '普通';
+      else if (n === 0) lab = zone && zone.wbCapture ? '普通（捕获率 1%）' : (zone && zone.roam && tiers.length === 1) ? '游走（捕获率 4%）' : '普通';
+      else if (zone && zone.wbCapture && n === 5) lab = '精英 5（胜利后异色捕获 1%）';
       else lab = '精英 ' + n;
       return '<option value="' + n + '"' + (nt === n ? ' selected' : '') + '>' + lab + '</option>';
+    }).join('');
+  }
+  function tArceusTypesHtml(T, data) {
+    const arr = Array.isArray(T.arceusTypes) ? T.arceusTypes : [];
+    const keys = Object.keys((data && data.chart) || {});
+    const zh = typeof T_UNDER_THEME_TYPES_ZH === 'object' && T_UNDER_THEME_TYPES_ZH ? T_UNDER_THEME_TYPES_ZH : {};
+    return [0, 1, 2].map(i => {
+      const cur = String(arr[i] == null ? '' : arr[i]).toLowerCase();
+      return '<select class="pct-arceus-type" data-idx="' + i + '" aria-label="阿尔宙斯属性' + (i + 1) + '">'
+        + '<option value=""' + (cur ? '' : ' selected') + '>— 属性' + (i + 1) + ' —</option>'
+        + keys.map(k => '<option value="' + esc(k) + '"' + (cur === k ? ' selected' : '') + '>' + esc(zh[k] || k) + '</option>').join('')
+        + '</select>';
     }).join('');
   }
   function tCandOptionsHtml(T, cands, data) {
@@ -8767,14 +9046,14 @@
     if (!T.data) return '<div class="pct-empty">正在准备配队数据…</div>';
     const data = T.data, eng = T.engine;
     const mode = T.mode || 'legend';
-    if ((mode === 'wb' || mode === 'wbcap') && (T.zoneId !== 493 || T.tier)) { T.zoneId = 493; T.tier = 0; }
+    if ((mode === 'wb' || mode === 'wbcap') && T.zoneId !== 493) T.zoneId = 493;
     if (mode === 'bloc') { T.zoneId = 0; T.tier = 0; }
     if (mode === 'mega' && !T.tier) T.tier = 1;
     const save = readSave();
     const today = mode === 'bloc' ? tBlocToday(Date.now(), data) : null;
     let zone = null;
     if (mode === 'wb') zone = tWbZone();
-    else if (mode === 'wbcap') zone = tWbCaptureZone();
+    else if (mode === 'wbcap') zone = tWbCaptureZone(T.tier || 0, T.arceusTypes || null, data);
     else if (mode === 'bloc') zone = today ? tBlocZone(today) : null;
     else if (mode === 'weather') {
       const r = tWeatherRaids().find(x => x.mega === +T.zoneId);
@@ -8782,8 +9061,8 @@
     } else zone = T.zoneId ? tFindZone(data, T.zoneId) : null;
     const size = mode === 'bloc' ? (data.cfg.BLOC_BOSS?.TEAM || BLOC_BOSS_FALLBACK.TEAM || 10) : (data.cfg.TEAM_SIZE || 6);
     const tiers = [
-      ['legend', '传说战（普通/精英）'], ['mega', '传说超级团体战（每周Boss）'], ['wb', '阿尔宙斯（世界Boss）'],
-      ['wbcap', '阿尔宙斯（捕捉战）'], ['bloc', '宝可方块首领'], ['weather', '天气超级团体战']
+      ['legend', '传说战（普通/精英）'], ['mega', '传说超级团体战（每周Boss）'],
+      ['wbcap', '阿尔宙斯（捕捉/精英）'], ['bloc', '宝可方块首领'], ['weather', '天气超级团体战']
     ];
     let h = '<div class="pct-team">';
     h += '<select class="pct-team-mode" aria-label="战斗类型">' + tiers.map(([v, label]) => '<option value="' + v + '"' + (mode === v ? ' selected' : '') + '>' + label + '</option>').join('') + '</select>';
@@ -8793,11 +9072,11 @@
       h += '<div class="pct-team-searchrow"><input class="pct-team-search" type="search" placeholder="' + ph + '" value="' + esc(T.query || '') + '"></div>';
     }
     h += '<select class="pct-team-zone" aria-label="选择战斗">' + tZoneOptionsHtml(T, data, save) + '</select>';
-    const showTier = zone && (mode === 'legend' || mode === 'mega');
+    const showTier = zone && (mode === 'legend' || mode === 'mega' || mode === 'wbcap');
     const curLabel = mode === 'wb' ? '当前打开的攻击队伍' : mode === 'wbcap' ? '当前打开的捕捉队伍'
       : mode === 'bloc' ? '当前打开的首领队伍' : '当前打开的传说战';
     const subTxt = mode === 'wb' ? '世界Boss · 每周五 18:00 开启'
-      : mode === 'wbcap' ? '阿尔宙斯捕捉战 · Lv.100 · 捕获率 ' + ((data.cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH) * 100).toFixed(1) + '%'
+      : mode === 'wbcap' ? '阿尔宙斯捕捉/精英 · Lv.100' + ((T.tier || 0) > 0 ? ' · 精英 ' + T.tier : ' · 普通捕获率 ' + ((data.cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH) * 100).toFixed(1) + '%')
       : mode === 'bloc' ? '宝可方块首领 · 每日限次 · 队伍最多 ' + size + ' 只'
       : '天气超级团体战 · 冒险队伍 6 只同时出战';
     h += '<div class="pct-team-row">'
@@ -8815,12 +9094,14 @@
     }
     const cap = mode === 'wb' || mode === 'wbcap' || mode === 'bloc' || mode === 'mega' || mode === 'weather'
       ? (data.cfg.MAX_LEVEL || 100) : tLegendLevel(zone, T.tier, data);
-    const tier = mode === 'mega' ? (Number(T.tier) || 1) : (mode === 'wb' || mode === 'wbcap' || mode === 'bloc' || mode === 'weather') ? 0 : (Number(T.tier) || 0);
+    const tier = mode === 'mega' ? (Number(T.tier) || 1)
+      : (mode === 'wbcap') ? Math.max(0, Math.min(5, Number(T.tier) || 0))
+      : (mode === 'wb' || mode === 'bloc' || mode === 'weather') ? 0 : (Number(T.tier) || 0);
     let cands = [];
     if (save) {
       try {
         if (mode === 'wb') cands = tWbCandidates(save, data, eng, Date.now());
-        else if (mode === 'wbcap') cands = tEventCandidates(save, cap, null, data, eng);
+        else if (mode === 'wbcap') cands = tEventCandidates(save, cap, null, data, eng).filter(c => !tIsArceusId(data, c.mon.id));
         else if (mode === 'bloc') cands = tBlocCandidates(save, data, eng, today);
         else if (mode === 'weather') cands = tEventCandidates(save, cap, null, data, eng);
         else cands = tEventCandidates(save, cap, zone.region, data, eng);
@@ -8860,9 +9141,15 @@
       const phaseTxt = wbs.phase === 'shield' ? '攻击阶段 · 第 ' + (wbs.day + 1) + ' 天' : wbs.phase === 'capture' ? '捕获阶段' : '休整中';
       meta = '<b>阿尔宙斯</b><span>世界Boss · Lv.' + cap + ' · ' + phaseTxt + '</span>';
     } else if (mode === 'wbcap') {
-      const wbs = tWorldBossState(Date.now());
-      const phaseTxt = wbs.phase === 'shield' ? '攻击阶段（尚未进入捕捉阶段）' : wbs.phase === 'capture' ? '捕捉阶段' : '休整期';
-      meta = '<b>阿尔宙斯</b><span>捕捉战 · Lv.' + cap + ' · ' + phaseTxt + ' · 每次战胜后单次捕获率 ' + ((data.cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH) * 100).toFixed(1) + '%</span>';
+      const trio = [];
+      for (const raw of (Array.isArray(T.arceusTypes) ? T.arceusTypes : [])) {
+        const k = String(raw == null ? '' : raw).toLowerCase();
+        if (k && !trio.includes(k)) trio.push(k);
+      }
+      if (trio.length < 3) for (const k of tArceusWeeklyTypes(save)) if (!trio.includes(k)) trio.push(k);
+      const zh = typeof T_UNDER_THEME_TYPES_ZH === 'object' && T_UNDER_THEME_TYPES_ZH ? T_UNDER_THEME_TYPES_ZH : {};
+      meta = '<b>阿尔宙斯</b><span>' + (tier > 0 ? '精英 ' + tier + ' · 3 属性：' + (trio.length ? trio.slice(0, 3).map(k => zh[k] || k).join('/') : '未指定（按普通形态）') : '普通 · 每次战胜后单次捕获率 ' + ((data.cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH) * 100).toFixed(1) + '%')
+        + ' · Lv.' + cap + (tier === 5 ? ' · 胜利后异色捕获 1%' : '') + '</span>';
     } else if (mode === 'bloc') {
       meta = '<b>' + esc(tNameOf(today.boss, data)) + '</b><span>宝可方块首领 · ' + esc(today.day) + ' · 喜好：' + esc(BLOC_TASTE_ZH[today.taste] || today.taste) + ' · 队伍最多 ' + size + ' 只</span>';
     } else if (mode === 'mega') {
@@ -8887,6 +9174,11 @@
         + (roamWild ? '游走（捕获率 ' + ((data.cfg.ROAMING?.CATCH ?? 0.04) * 100).toFixed(0) + '%）' : tTierLabel(tier))
         + (zone.roam ? (tOwnsRoamLegend(save, zone, data) ? ' · 已捕获（固定）' : ' · 游走') : '')
         + (openHint ? ' · ' + esc(openHint) : '') + '</span>';
+    }
+    if (mode === 'wbcap' && tier > 0) {
+      h += '<div class="pct-team-row" style="flex-wrap:wrap"><span class="pct-sub">本周 3 种属性（精英阿尔宙斯按阶段切换形态，顺序每场随机）：</span>'
+        + tArceusTypesHtml(T, data) + '</div>'
+        + '<div class="pct-sub">请按游戏内显示的 3 种属性选择；未选时尝试读取存档记录，仍不足 3 种则按普通形态模拟。</div>';
     }
     h += '<div class="pct-team-meta">' + meta + '</div>';
     if (T.msg) h += '<div class="pct-team-msg">' + esc(T.msg) + '</div>';
@@ -8950,9 +9242,9 @@
         + '· 推荐按真实能力值（攻击/特攻取高）降序挑选，自动避开当天已出战休息的宝可梦；异色 +10% 属性已计入。<br>'
         + '· 模拟按随机浮动中值计算，实战会有 ±10% 浮动；每天最多攻击 ' + (data.cfg.WORLDBOSS?.PER_DAY || 3) + ' 次。';
     } else if (mode === 'wbcap') {
-      note = '· 阿尔宙斯捕捉战：先模拟战胜概率，战胜后每次尝试按固定 1% 捕获（不吃树果/大师球加成）。<br>'
-        + '· 捕捉战与攻击战共用同一只 Lv.100 阿尔宙斯（血量/伤害倍率不同），队伍可放满 6 只。<br>'
-        + '· 胜率来自 300 次随机模拟；战斗胜利后可以连续尝试捕捉，直到成功或放弃。';
+      note = '· 普通阿尔宙斯：先模拟战胜概率，战胜后每次尝试按固定 1% 捕获（不吃树果/大师球加成）；队伍可放满 6 只。<br>'
+        + '· 精英 1–5：使用游戏精英倍率与阿尔宙斯 5 级连战规则，精英 5 胜利后按 1% 异色捕获；精英三属性按每场随机顺序切换形态，队伍中阿尔宙斯会在开战时选最优形态。<br>'
+        + '· 模拟会自动排除我方阿尔宙斯（游戏规则：阿尔宙斯不能与阿尔宙斯战斗）；胜率来自 300 次随机模拟。';
     } else if (mode === 'bloc') {
       note = '· 宝可方块首领按游戏真实时间轴重放：最多 10 只同时自动攻击，首领每 5 秒出招（速度为喜好时 4.17 秒），150 秒内或全灭结束。<br>'
         + '· 喜好属性 +20%、讨厌属性 -20% 已计入我方能力值；击破阶数越高奖励越多，推荐按击破阶数优先、同阶剩余血量更低优先。<br>'
@@ -8993,13 +9285,13 @@
       updateMonSampleLog, ownMonsForLuck, LUCK_MON_LOG_KEY,
       DROP_CHAPTERS, dayPhase, dropWeatherSlot, dropActiveNow, nextDropWindow, buildDropList,
       tParseBundle, tParseLegends, tMakeEngine, tEventCandidates, tSearchLegendTeam, tSearchLegendTeamAsync, tLegendOdds, tLegendOddsAsync, tLegendSetup, tLegendRageGain, tLegendBoss, tLegendCaptureProb,
-      tDetectOpenLegend, tReadOpenPickerUids, tEnsureTeamData, tFindZone, tNameOf, tZoneList, tZoneTiers, tTierOptionsHtml, tTextTier, tZoneFromText, renderTeamHtml, TEAM_CORE,
+      tDetectOpenLegend, tReadOpenPickerUids, tEnsureTeamData, tFindZone, tNameOf, tZoneList, tZoneTiers, tTierOptionsHtml, tArceusTypesHtml, tTextTier, tZoneFromText, renderTeamHtml, TEAM_CORE,
       tCandInfo, tRankOf, tEventSpeciesKey, tCanAddEventMember, tCanAddTeamMembers, tGameHistoryUids, tIsBorrowedMon,
       tManualCandidate, tPruneVirtualTo, tManualOptionsHtml, tManualSpeciesIndex,
       tWbZone, tMegaZone, tWeatherRaids, tWeatherZoneByKey, tWeatherZone, tWeatherActiveAt, tWorldBossState, tWbRestingUids,
       tWbPower, tWbDuration, tWbPlan, tSearchWbTeam, tWbCandidates, tAdventureLevel, tWeatherBoss, tWeatherMemberStats, tWeatherFightOnce,
       tWeatherSim, tWeatherEvaluate, tSearchWeatherTeam, tSearchWeatherTeamAsync, tWeatherOdds, tWeatherOddsAsync, tOddsCardHtml,
-      tWbCaptureZone, tBlocToday, tBlocZone, tBlocConfig, tBlocHash, tBlocRng, tBlocBossAt, tBlocLoot,
+      tWbCaptureZone, tIsArceusId, tArceusWeeklyTypes, tBlocToday, tBlocZone, tBlocConfig, tBlocHash, tBlocRng, tBlocBossAt, tBlocLoot,
       tBlocPlan, tBlocCandidates, tBlocSearchTeam, tBlocOdds, tBlocStepName, BLOC_BOSS_FALLBACK, BLOC_ITEM_ZH, BLOC_TASTE_ZH,
       tUnderThemes, tUnderInfo, tUnderCandidates, tUnderBuildNodes, tUnderExpectedLoot, tUnderTargets, tUnderAllTargets, tUnderProxyMatrix,
       tPlanUndergroundGen, tUnderDriveAsync, tUnderWorkerPool, tUnderSummaryHtml, tUnderLootText, tUnderSumLoot, tUnderPruneResult, renderUnderHtml,
