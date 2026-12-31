@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.13.1
+// @version      0.13.2
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。对应游戏版本 v0.6.401。
@@ -22,7 +22,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.13.1';
+  const TOOL_VERSION = '0.13.2';
   const GAME_VERSION = '0.6.401';
   const T_FAB_POS_KEY = 'pctool-fab-pos-v1';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
@@ -3730,7 +3730,39 @@
     for (const sp of withForms(669)) addMissingLearn(sp, [[36, 'giga-drain'], [54, 'energy-ball']]);
     const K = { 379: ['iron-head'], 480: ['mystical-power'], 481: ['mystical-power'], 482: ['mystical-power'], 475: ['psycho-cut'] };
     const X = new Set([475]);
-    const Ke = { 475: ['feint', 'fury-cutter', 'false-swipe'] };
+    const Ke = { 475: ['feint', 'fury-cutter', 'false-swipe'], 491: ['hypnosis'] };
+    // v0.6.40 新增的进化/形态追加招式表（游戏 he，值为习得等级）。
+    const NEW_EVO_MOVES = {
+      389: { 'leaf-storm': 70, 'wood-hammer': 75 },
+      475: { 'brick-break': 46, 'leaf-blade': 50, 'zen-headbutt': 54, 'night-slash': 68 },
+      579: { 'future-sight': 60, 'hammer-arm': 68 },
+      503: { megahorn: 75 },
+      99: { 'hammer-arm': 52 },
+      468: { 'aura-sphere': 40 },
+      110: { 'heat-wave': 55 },
+      491: { 'dark-void': 28 },
+      6: { 'dragon-claw': 44, 'shadow-claw': 55 },
+      254: { 'night-slash': 70 },
+      655: { 'shadow-ball': 70 },
+      257: { 'flare-blitz': 88, 'brave-bird': 92, 'close-combat': 96, 'high-jump-kick': 100 },
+      72571: { 'flare-blitz': 88, 'brave-bird': 92, 'close-combat': 96, 'high-jump-kick': 100 },
+      181: { 'fire-punch': 92 },
+      208: { 'thunder-fang': 89, 'ice-fang': 93, 'fire-fang': 97 },
+      229: { 'thunder-fang': 56 },
+      248: { 'thunder-fang': 94, 'ice-fang': 97, 'fire-fang': 100 },
+      308: { 'fire-punch': 45, 'ice-punch': 50, 'thunder-punch': 55 },
+      310: { 'fire-fang': 46 },
+      373: { 'thunder-fang': 65 },
+      445: { 'fire-fang': 77 },
+      448: { 'dark-pulse': 43 },
+      74751: { 'leaf-blade': 50, 'night-slash': 85 },
+      73831: { 'heat-crash': 66 },
+      516: { 'hydro-pump': 65 },
+      168: { megahorn: 85 },
+      306: { 'head-smash': 90 },
+      505: { 'double-edge': 85 },
+      676: { 'double-edge': 85 }
+    };
     const learners = {};
     for (const sp of Object.values(byId))
       for (const [, key] of sp.learn) (learners[key] ??= new Set()).add(rootSpecies(sp.id));
@@ -3815,7 +3847,21 @@
         const have = new Set(kept.map(l => l[1]));
         for (const e of br) if (!have.has(e[1])) kept.push([e[0], e[1]]);
       }
-      learnAll[sp.id] = kept.sort((a, b) => a[0] - b[0]).map(l => [l[0], l[1]]);
+      const finalList = kept.sort((a, b) => a[0] - b[0]).map(l => [l[0], l[1]]);
+      // 与新版游戏一致：在分招/间距处理之后，再按物种追加或调整 he 表招式等级。
+      const evoMoves = NEW_EVO_MOVES[sp.id] || NEW_EVO_MOVES[sp.mega ? baseOf(sp.id) : 0];
+      for (const [key, lv] of Object.entries(evoMoves || {})) {
+        if (!moves[key]) continue;
+        const found = finalList.find(l => l[1] === key);
+        if (found) {
+          if (!sp.mega || NEW_EVO_MOVES[sp.id]) found[0] = lv;
+        } else if (!sp.mega || NEW_EVO_MOVES[sp.id] ||
+          !finalList.some(l => l[0] <= lv && isRealMove(l[1]) && moves[l[1]].type === moves[key].type && weight(l[1]) >= weight(key))) {
+          finalList.push([lv, key]);
+        }
+      }
+      finalList.sort((a, b) => a[0] - b[0]);
+      learnAll[sp.id] = finalList;
     }
     if (learnAll[213]) learnAll[213].push([101, 'toxic']);
     if (!moves['become-god']) moves['become-god'] = { name: 'Devenir Dieu', type: 'normal', power: 999, acc: 100, cat: 'phys' };
@@ -3891,6 +3937,11 @@
       MOVE_BLACKLIST: cfgFull.MOVE_BLACKLIST || [], MOVE_RECHARGE: cfgFull.MOVE_RECHARGE || [],
       MOVE_POWER_OVERRIDES: cfgFull.MOVE_POWER_OVERRIDES || {},
       SIGNATURE_POWER: cfgFull.SIGNATURE_POWER || {},
+      POWER_IF: cfgFull.POWER_IF || {},
+      POWER_HP: cfgFull.POWER_HP || {},
+      POWER_HP_MEAN: cfgFull.POWER_HP_MEAN ?? .6,
+      ARCEUS_FORM_STAT: cfgFull.ARCEUS_FORM_STAT ?? .01,
+      ARCEUS_ALL_STAT: cfgFull.ARCEUS_ALL_STAT ?? .2,
       MULTI_HIT: cfgFull.MULTI_HIT || {}, MULTI_HIT_ODDS: cfgFull.MULTI_HIT_ODDS || [],
       MOVE_LEVELS: cfgFull.MOVE_LEVELS || [], MOVE_FLOOR_FROM: cfgFull.MOVE_FLOOR_FROM ?? 100,
       MOVE_GAP_MAX: cfgFull.MOVE_GAP_MAX ?? 20, MOVE_STEP: cfgFull.MOVE_STEP || [4, 5],
@@ -3918,6 +3969,7 @@
       RAID: cfgFull.RAID || null, RAID_PITY: cfgFull.RAID?.PITY ?? 150, RAID_CATCH: cfgFull.RAID?.CATCH ?? null,
       BUFF_BERRIES: cfgFull.BUFF_BERRIES, OFFLINE_MAX_LEVELS: cfgFull.OFFLINE_MAX_LEVELS,
       MEGA_CHAPTER: cfgFull.MEGA_CHAPTER || { GEM: .03, SHINY: .1, POWER: .6, HP: 4, EVENT: .075, PITY: { FROM: 30, STEP: .005, SHINY_FROM: 10, SHINY_STEP: .01 } },
+      MEGA_RAID: cfgFull.MEGA_RAID || { ON: true, PITY: { FROM: 250, STEP: .001 }, REWARDS: { 1: 'gem', 2: 'gem', 3: 'frame', 4: 'gem', 5: 'gem' } },
       WORLDBOSS: cfgFull.WORLDBOSS || WORLDBOSS_FALLBACK,
       TASTES: cfgFull.TASTES || null,
       SHINY_DEX: cfgFull.SHINY_DEX || { ON: true, MAX: .2, STEPS: 10 },
@@ -4139,6 +4191,28 @@
       if (ent && ent.stat === stat) return ent.mult;
       return 1;
     };
+    const hpFrac = mon => clamp(curHp(mon) / Math.max(1, maxHp(mon)), 0, 1);
+    // 与游戏 _n/en 一致：条件威力与 HP 相关威力按基础威力乘比例返还。
+    const powerFactor = (key, att, def) => {
+      const th = cfg.POWER_HP?.[key];
+      if (th) {
+        const base = movePower(key, att);
+        if (base <= 0) return 1;
+        if (th.low) {
+          const p = Math.floor(48 * hpFrac(att));
+          const hit = th.low.find(([lim]) => p <= lim);
+          return (hit ? hit[1] : th.low[th.low.length - 1][1]) / base;
+        }
+        return Math.max(1 / base, hpFrac(th.foe ? def : att));
+      }
+      const cond = cfg.POWER_IF?.[key];
+      if (!cond) return 1;
+      const on = cond.foe ? cond.foe.includes(def.status)
+        : cond.self ? cond.self.includes(att.status)
+        : curHp(def) * 2 <= maxHp(def);
+      if (!on) return 1;
+      return cond.fullAtk ? 2 / statusFx(att, 'atk') : 2;
+    };
     const minPower = key => (cfg.MULTI_HIT && cfg.MULTI_HIT[key] === '2-5')
       ? 2 * (moves[key]?.power || 0)
       : movePower(key);
@@ -4299,7 +4373,7 @@
       const types = species[att.id]?.types || [];
       const stab = mv.typeless ? 1 : (types.includes(mv.type) ? 1.5 : 1);
       const wm = mv.typeless ? 1 : weatherMult(mv.type);
-      const base = (2 * lvA / 5 + 2) * mv.power * atk / Math.max(1, dfn) / 50 + 2;
+      const base = (2 * lvA / 5 + 2) * mv.power * powerFactor(mv.key, att, def) * atk / Math.max(1, dfn) / 50 + 2;
       const gap = Math.pow(cfg.LEVEL_GAP ?? 1.06, lvA - lvD);
       const dmg = base * (stab * wm) * eff * gap * (crit ? (cfg.CRIT_MULT ?? 1.5) : 1) * roll;
       return Math.max(1, Math.floor(dmg));
@@ -4389,9 +4463,10 @@
         const wm = weatherMult(m.type);
         const acc = moveAcc(key, actor) / 100 * stab * wm;
         let val = 0;
-        for (const d of defs) {
+        for (let di = 0; di < defs.length; di++) {
+          const d = defs[di], tgt = targets[di];
           const df = Math.max(1, phys ? d.def : d.spd);
-          val += ((2 * lvl(actor) / 5 + 2) * p * atk / df / 50 + 2) * acc * gs(m.type, d.types);
+          val += ((2 * lvl(actor) / 5 + 2) * p * powerFactor(key, actor, tgt) * atk / df / 50 + 2) * acc * gs(m.type, d.types);
         }
         if (val > bestVal) { bestVal = val; best = key; }
       }
@@ -4492,6 +4567,12 @@
       const hpBefore = curHp(target);
       _n(target, hit.damage);
       po(actor, hit, hpBefore);
+      const cureCond = cfg.POWER_IF?.[hit.move?.key];
+      if (cureCond?.cure && hit.damage && target.status && cureCond.foe?.includes(target.status) && curHp(target) > 0) {
+        const cured = target.status;
+        delete target.status; delete target.sleep; delete target.lost; delete target.stCap; delete target.bit;
+        hit.cured = cured;
+      }
       if (hit.damage && curHp(target) > 0) {
         if (target.status === 'freeze' && hit.move?.type === 'fire') { Go(target); hit.thaw = true; }
         const eff = statusEffectOf(hit.move?.key);
@@ -4910,7 +4991,7 @@
     };
     return {
       setContext, setSave, getState: () => state, lvl, rankOf, fightRank, statsOf, maxHp, curHp,
-      typeEff: gs, typeEffRaw, gs, movePower, moveAcc, minPower, hitPowers,
+      typeEff: gs, typeEffRaw, gs, movePower, powerFactor, moveAcc, minPower, hitPowers,
       learnOf, learnset: learnset, bestMove, bestMoveAgainst, Rt, hs, statusCanGet, statusEffectOf,
       statusResist, weatherMult, shinyStat, regionShinyDex, runOne, defaultMove, wbPower, runUnderNodes, runUnderNodesGen
     };
@@ -5267,7 +5348,14 @@
     const buff = buffEntry && buffEntry.until > Date.now()
       ? (cfg.BUFF_BERRIES?.[buffEntry.key]?.mult ?? 1) : 1;
     if (setup.isWbCap || zone.wbCapture) return cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH ?? 0.01;
-    if ((+tier || 0) === 7 || (+tier || 0) === 6) return cfg.ELITE?.CHROMA?.CATCH ?? 0.01;
+    if ((+tier || 0) === 7 || (+tier || 0) === 6) {
+      const base = cfg.ELITE?.CHROMA?.CATCH ?? 0.01;
+      const pity = cfg.MEGA_RAID?.PITY;
+      if (!pity) return base;
+      const key = (+tier) === 6 ? 'cx' : 'mc';
+      const tries = save?.elite?.[zone.id]?.[key]?.tries || 0;
+      return Math.min(1, base + Math.max(0, tries - (pity.FROM ?? 250) + 1) * (pity.STEP ?? .001));
+    }
     if (tier > 0 || setup.isWeather) return null;
     if (setup.isRoamWild || setup.setup?.roamWild || ((zone.roam || zone.roaming) && setup.setup?.kind === 'wild')) return (cfg.ROAMING?.CATCH ?? 0.04) * buff;
     const rate = sp
