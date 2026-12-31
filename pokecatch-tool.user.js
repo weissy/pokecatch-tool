@@ -1,16 +1,17 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.12.30
+// @version      0.13.1
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
-// @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。
+// @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。对应游戏版本 v0.6.401。
 // @match        https://pokecatch-online.app/*
 // @match        https://www.pokecatch-online.app/*
 // @match        https://pokecatch.com/*
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
+// 对应游戏版本：v0.6.401（记录于 2026-12-31，游戏 CHANGELOG 版本号）
 
 (function () {
   'use strict';
@@ -21,7 +22,8 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.12.30';
+  const TOOL_VERSION = '0.13.1';
+  const GAME_VERSION = '0.6.401';
   const T_FAB_POS_KEY = 'pctool-fab-pos-v1';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
@@ -1079,7 +1081,7 @@
     root.innerHTML = `
       <div class="pct-panel" role="dialog" aria-label="宝可助手">
         <div class="pct-head">
-          <span class="pct-title">宝可助手 <span style="font-size:11px;font-weight:400;color:#8a90a6">v${TOOL_VERSION}</span></span>
+          <span class="pct-title" title="脚本适配游戏版本 v${GAME_VERSION}">宝可助手 <span style="font-size:11px;font-weight:400;color:#8a90a6">v${TOOL_VERSION} · 游戏 v${GAME_VERSION}</span></span>
           <button class="pct-x" type="button" title="收起">✕</button>
         </div>
         <div class="pct-tabs">
