@@ -1,17 +1,17 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.15.1
+// @version      0.15.2
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
-// @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。对应游戏版本 v0.6.41。
+// @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。对应游戏版本 v0.6.421。
 // @match        https://pokecatch-online.app/*
 // @match        https://www.pokecatch-online.app/*
 // @match        https://pokecatch.com/*
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
-// 对应游戏版本：v0.6.41（记录于 2027-01-01，游戏 CHANGELOG 版本号）
+// 对应游戏版本：v0.6.421（记录于 2027-01-02，游戏 CHANGELOG 版本号）
 
 (function () {
   'use strict';
@@ -22,8 +22,8 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.15.1';
-  const GAME_VERSION = '0.6.41';
+  const TOOL_VERSION = '0.15.2';
+  const GAME_VERSION = '0.6.421';
   const T_FAB_POS_KEY = 'pctool-fab-pos-v1';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
   const T_WORLD_TRADE_FALLBACK = {
@@ -5717,8 +5717,10 @@
     let chroma = false;
     let mcap = false;
     let realTier = eliteTier;
-    if (isWbCap) realTier = Math.max(0, Math.min(5, realTier));
-    else if (realTier === 6) { realTier = 5; chroma = true; }
+    if (isWbCap) {
+      realTier = Math.max(0, Math.min(6, realTier));
+      if (realTier === 6) { realTier = 5; chroma = true; }
+    } else if (realTier === 6) { realTier = 5; chroma = true; }
     else if (realTier === 7) { realTier = 1; mcap = true; }
     else if (realTier > 5) realTier = 5;
     const isElite = realTier > 0;
@@ -5758,19 +5760,25 @@
         const adjTable = data.legends?.eliteAdj || {};
         const adj = (adjTable[493] || adjTable[zone.chromaOf] || [])[realTier - 1] || [1, 1];
         const chTable = data.legends?.eliteChroma || {};
-        const ch = chroma ? ((chTable[493] || chTable[zone.chromaOf] || [])[realTier - 1] || [1, 1]) : [1, 1];
-        const tt = [1.6, 1.41, 1.25, 1.11, 1];
-        const pe = [.505, .618, .767, .883, 1];
+        const ch = chroma ? (chTable[493] || chTable[zone.chromaOf] || [1, 1]) : [1, 1];
+        const tt = [1.6, 1.41, 1.25, 1.11, 1, 1];
+        const pe = [.505, .618, .767, .877, .96, .885];
         if (wbTrioExplicit) {
-          // 游戏 ct：Et.wb && trio() 时 hp/hpx[1]*tt[tier-1]、power=BASE.power*hpx[3]*pe[tier-1]。
+          // 游戏 ct：Et.wb && trio() 时精英按 hpx[1]/hpx[3]，闪光捕捉（chroma）按 hpx[0]/hpx[2] 与 pe[5]。
           const rawHpx = (save?.wb?.fight?.hpx || save?.wb?.second?.hpx);
           const hpx = Array.isArray(rawHpx) && rawHpx.length >= 4
             ? rawHpx.slice(0, 4).map(v => +v || 0) : [1.28, 1.64, 1.18, 1.27];
-          hpPower = (hpx[1] || 1.64) * tt[Math.min(4, realTier - 1)];
-          powerKnob = (E.BASE?.power ?? 1) * (hpx[3] || 1.27) * pe[Math.min(4, realTier - 1)];
+          if (chroma) {
+            hpPower = (hpx[0] || 1.28) * tt[5];
+            powerKnob = (E.BASE?.power ?? 1) * (hpx[2] || 1.18) * pe[5];
+          } else {
+            hpPower = (hpx[1] || 1.64) * tt[Math.min(4, realTier - 1)];
+            powerKnob = (E.BASE?.power ?? 1) * (hpx[3] || 1.27) * pe[Math.min(4, realTier - 1)];
+          }
         } else {
-          hpPower = (E.BASE?.hp ?? 2.7) * adj[0] * ch[0] * (E.HP?.[realTier] ?? 1) * tt[Math.min(4, realTier - 1)];
-          powerKnob = (E.BASE?.power ?? 1) * adj[1] * ch[1] * (E.POWER?.[realTier] ?? 1) * pe[Math.min(4, realTier - 1)];
+          const idx = chroma ? 5 : Math.min(4, realTier - 1);
+          hpPower = (E.BASE?.hp ?? 2.7) * adj[0] * (chroma ? ch[0] : 1) * (E.HP?.[realTier] ?? 1) * tt[idx];
+          powerKnob = (E.BASE?.power ?? 1) * adj[1] * (chroma ? ch[1] : 1) * (E.POWER?.[realTier] ?? 1) * pe[idx];
         }
       } else {
         const kn = tEliteKnobs(zone, realTier, chroma, data);
@@ -5906,6 +5914,7 @@
     const buff = buffEntry && buffEntry.until > Date.now()
       ? (cfg.BUFF_BERRIES?.[buffEntry.key]?.mult ?? 1) : 1;
     if (setup.isWbCap || zone.wbCapture) {
+      if ((+tier || 0) === 6) return cfg.ELITE?.CHROMA?.CATCH ?? 0.01;
       if ((+tier || 0) > 0) return null;
       return cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH ?? 0.01;
     }
@@ -6556,7 +6565,7 @@
   function tWbCaptureZone(tier = 0, types = null, data = null) {
     const fallback = { id: 493, wb: true, arena: 'sinnoh-arceus-sommet', hp: 3.9, power: .48, region: 'sinnoh', dex: [387, 493], zone: 'Salle Originelle', bg: 'mountain', weather: null, level: 100, burst: 'judgment' };
     const z = (data && data.legends && data.legends.wbZone) || fallback;
-    const t = Math.max(0, Math.min(5, Math.round(+tier || 0)));
+    const t = Math.max(0, Math.min(6, Math.round(+tier || 0)));
     const valid = new Set(Object.keys((data && data.chart) || {}));
     const list = [];
     for (const raw of (Array.isArray(types) ? types : [])) {
@@ -8884,8 +8893,8 @@
   }
   function tZoneTiers(zone, data, save) {
     if (!zone) return [0];
-    if (zone.wbCapture) return [0, 1, 2, 3, 4, 5];
     const hasChroma = data?.cfg?.ELITE?.CHROMA?.ON !== false;
+    if (zone.wbCapture) return hasChroma ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4, 5];
     if (tZoneIsMega(data, zone)) return hasChroma ? [7, 1, 2, 3, 4, 5, 6] : [7, 1, 2, 3, 4, 5];
     if (zone.roam && !tOwnsRoamLegend(save, zone, data)) return [0];
     return hasChroma ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4, 5];
@@ -8909,17 +8918,17 @@
     return Array.isArray(arr) ? arr.map(String).filter(x => x !== '' && x !== 'undefined' && x !== 'null') : [];
   }
   function tParseTierFromText(text) {
-    const m = String(text || '').match(/(?:[eé]lite|精英)[\s：:]*([1-5]|IV|III|II|V|I)(?=\s|$|对|[:：]|—|-)/i);
+    const m = String(text || '').match(/(?:[eé]lite|精英|菁英|エリート|엘리트)[\s：:]*([1-5]|IV|III|II|V|I)(?=\s|$|对|對|vs|[:：]|—|-)/i);
     if (!m) return 0;
     return ({ I: 1, II: 2, III: 3, IV: 4, V: 5 }[m[1].toUpperCase()] || Number(m[1])) || 0;
   }
   function tTextTier(text, zone, data) {
     const s = String(text || '');
-    if (/chromatique|闪光|閃光|shiny|✦/i.test(s)) return 6;
+    if (/chromatique|闪光|閃光|shiny|✦|✨/i.test(s)) return 6;
     const et = tParseTierFromText(s);
     if (et) return et;
     if (zone && tZoneIsMega(data, zone)) {
-      if (/captur|捕获|捕獲/i.test(s) && !/(?:[eé]lite|精英)/i.test(s)) return 7;
+      if (/captur|捕获|捕獲|포획/i.test(s) && !/(?:[eé]lite|精英|菁英|エリート|엘리트)/i.test(s)) return 7;
       return 1;
     }
     return 0;
@@ -9412,7 +9421,7 @@
     const curLabel = mode === 'wb' ? '当前打开的攻击队伍' : mode === 'wbcap' ? '当前打开的捕捉队伍'
       : mode === 'bloc' ? '当前打开的首领队伍' : '当前打开的传说战';
     const subTxt = mode === 'wb' ? '世界Boss · 每周五 18:00 开启'
-      : mode === 'wbcap' ? '阿尔宙斯捕捉/精英 · Lv.100' + ((T.tier || 0) > 0 ? ' · 精英 ' + T.tier : ' · 普通捕获率 ' + ((data.cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH) * 100).toFixed(1) + '%')
+      : mode === 'wbcap' ? '阿尔宙斯捕捉/精英 · Lv.100' + ((T.tier || 0) === 6 ? ' · 闪光捕捉' : (T.tier || 0) > 0 ? ' · 精英 ' + T.tier : ' · 普通捕获率 ' + ((data.cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH) * 100).toFixed(1) + '%')
       : mode === 'bloc' ? '宝可方块首领 · 每日限次 · 队伍最多 ' + size + ' 只'
       : '天气超级团体战 · 冒险队伍 6 只同时出战';
     h += '<div class="pct-team-row">'
@@ -9431,7 +9440,7 @@
     const cap = mode === 'wb' || mode === 'wbcap' || mode === 'bloc' || mode === 'mega' || mode === 'weather'
       ? (data.cfg.MAX_LEVEL || 100) : tLegendLevel(zone, T.tier, data);
     const tier = mode === 'mega' ? (Number(T.tier) || 1)
-      : (mode === 'wbcap') ? Math.max(0, Math.min(5, Number(T.tier) || 0))
+      : (mode === 'wbcap') ? Math.max(0, Math.min(6, Number(T.tier) || 0))
       : (mode === 'wb' || mode === 'bloc' || mode === 'weather') ? 0 : (Number(T.tier) || 0);
     let cands = [];
     if (save) {
@@ -9484,7 +9493,7 @@
       }
       if (trio.length < 3) for (const k of tArceusWeeklyTypes(save)) if (!trio.includes(k)) trio.push(k);
       const zh = typeof T_UNDER_THEME_TYPES_ZH === 'object' && T_UNDER_THEME_TYPES_ZH ? T_UNDER_THEME_TYPES_ZH : {};
-      meta = '<b>阿尔宙斯</b><span>' + (tier > 0 ? '精英 ' + tier + ' · 3 属性：' + (trio.length ? trio.slice(0, 3).map(k => zh[k] || k).join('/') : '未指定（按普通形态）') : '普通 · 每次战胜后单次捕获率 ' + ((data.cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH) * 100).toFixed(1) + '%')
+      meta = '<b>阿尔宙斯</b><span>' + (tier === 6 ? '闪光捕捉 · 3 属性：' + (trio.length ? trio.slice(0, 3).map(k => zh[k] || k).join('/') : '未指定（按普通形态）') : tier > 0 ? '精英 ' + tier + ' · 3 属性：' + (trio.length ? trio.slice(0, 3).map(k => zh[k] || k).join('/') : '未指定（按普通形态）') : '普通 · 每次战胜后单次捕获率 ' + ((data.cfg.WORLDBOSS?.CATCH ?? WORLDBOSS_FALLBACK.CATCH) * 100).toFixed(1) + '%')
         + ' · Lv.' + cap + (tier === 5 ? ' · 胜利后异色捕获 1%' : '') + '</span>';
     } else if (mode === 'bloc') {
       meta = '<b>' + esc(tNameOf(today.boss, data)) + '</b><span>宝可方块首领 · ' + esc(today.day) + ' · 喜好：' + esc(BLOC_TASTE_ZH[today.taste] || today.taste) + ' · 队伍最多 ' + size + ' 只</span>';
