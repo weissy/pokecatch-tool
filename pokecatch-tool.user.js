@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.15.2
+// @version      0.15.3
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。对应游戏版本 v0.6.421。
@@ -22,7 +22,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.15.2';
+  const TOOL_VERSION = '0.15.3';
   const GAME_VERSION = '0.6.421';
   const T_FAB_POS_KEY = 'pctool-fab-pos-v1';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
@@ -1551,7 +1551,7 @@
       let zone = null, tier = T.tier || 0, cap = maxLevel, region = null, cands = [], today = null;
       try {
         if (mode === 'wbcap') {
-          tier = Math.max(0, Math.min(5, Number(T.tier) || 0));
+          tier = Math.max(0, Math.min(6, Number(T.tier) || 0));
           zone = tWbCaptureZone(tier, T.arceusTypes || null, data); cap = maxLevel;
           cands = tEventCandidates(save, cap, null, data, eng).filter(c => !tIsArceusId(data, c.mon.id));
         } else if (mode === 'bloc') {
@@ -2061,6 +2061,8 @@
         try {
           await computeManual(T.custom, '');
           if (!T.msg && !T.custom.length) T.msg = '请先添加宝可梦。';
+        } catch (e) {
+          T.msg = '模拟失败：' + (e && e.message ? e.message : String(e));
         } finally {
           T.busy = false; T.busyKind = ''; T.progress = '';
           if (state.open && state.tab === 'team') renderTeamBody(true);
