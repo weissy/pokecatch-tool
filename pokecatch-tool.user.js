@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.14.1
+// @version      0.15.0
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。对应游戏版本 v0.6.41。
@@ -22,7 +22,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.14.1';
+  const TOOL_VERSION = '0.15.0';
   const GAME_VERSION = '0.6.41';
   const T_FAB_POS_KEY = 'pctool-fab-pos-v1';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
@@ -569,6 +569,253 @@
     }
     return out;
   }
+  /* ---------------- 市场交换状态 ---------------- */
+  function tTradeMonText(m, data) {
+    if (!m || typeof m !== 'object') return '—';
+    const id = Number(m.id);
+    let name = (isFinite(id) && id > 0) ? tNameOf(id, data || null) : '未知宝可梦';
+    if (m.shiny) name += ' ★';
+    const lv = Number(m.level);
+    if (isFinite(lv) && lv > 0) name += ' Lv.' + lv;
+    return name;
+  }
+  function tTradeWantText(want, data) {
+    if (want == null || want === '') return '任意宝可梦';
+    if (typeof want === 'object') {
+      const raw = want.id != null ? want.id : (want.species != null ? want.species : want.dex);
+      const id = Number(raw);
+      if (isFinite(id) && id > 0) return tNameOf(id, data || null);
+      return '指定宝可梦';
+    }
+    if (typeof want === 'number' || /^\d+$/.test(String(want).trim())) {
+      const id = Number(want);
+      return (isFinite(id) && id > 0) ? tNameOf(id, data || null) : '任意宝可梦';
+    }
+    const s = String(want).trim();
+    if (!s || s === 'any' || s === 'none') return '任意宝可梦';
+    return s;
+  }
+  // 世界交换的状态完全可由本地存档推算：到 ready 时间且没有被拒绝（no=false 或无 ask 的直换）= 已接受。
+  function tWorldOfferStatus(offer, nowMs) {
+    const o = offer && typeof offer === 'object' ? offer : {};
+    const now = nowMs == null ? Date.now() : +nowMs;
+    const ready = +o.ready || 0;
+    const expires = +o.expires || 0;
+    if (o.no === false) {
+      if (ready && now >= ready) return { state: 'success', label: '已接受，待结算' };
+      if (expires && now >= expires) return { state: 'expired', label: '已过期' };
+      return { state: 'pending', label: '等待接受' };
+    }
+    if (o.no === true) {
+      if (expires && now >= expires) return { state: 'expired', label: '已过期' };
+      return { state: 'failed', label: '未被接受' };
+    }
+    // 直换（无 ask）不会经过 roll/no，到 ready 即被接受。
+    if (ready && now >= ready) {
+      if (o.ask == null) return { state: 'success', label: '已接受，待结算' };
+      // 带 ask 的挂单：游戏轮询时按 roll >= min(.95, ask * mood(ready)) 决定 no；
+      // 若存档里还没写入 no，可按同款算法预先判断，准确显示成功/未成交。
+      if (o.no == null && o.roll != null && isFinite(+o.roll)) {
+        const rows = (CFG.market && CFG.market.SHINY_MOOD) || [];
+        const lv = tMarketMoodLevel(ready, CFG.market);
+        const mood = (lv >= 0 && rows[lv] && (+rows[lv][1] || 0) > 0) ? +rows[lv][1] : 1;
+        const accepted = (+o.roll) < Math.min(.95, (+o.ask) * mood);
+        return accepted ? { state: 'success', label: '已接受，待结算' } : { state: 'failed', label: '未被接受' };
+      }
+      if (expires && now >= expires) return { state: 'expired', label: '已过期' };
+      return { state: 'ready', label: '已到成交时间' };
+    }
+    if (expires && now >= expires) return { state: 'expired', label: '已过期' };
+    return { state: 'pending', label: '等待接受' };
+  }
+  function tBuildMarketTradeState(save, nowMs, data) {
+    const now = nowMs == null ? Date.now() : +nowMs;
+    const out = { now, offers: [], recent: [], hasOnline: false, onlineKey: '' };
+    if (!save || typeof save !== 'object') return out;
+    const seen = new Set();
+    function pushWorld(o) {
+      if (!o || typeof o !== 'object' || !o.mon) return;
+      const id = String(o.id || ('world-' + String(o.mon && o.mon.uid != null ? o.mon.uid : '')));
+      const key = 'w:' + id + ':' + String(o.mon && o.mon.uid != null ? o.mon.uid : '') + ':' + String(+o.at || 0);
+      if (seen.has(key)) return;
+      seen.add(key);
+      const st = tWorldOfferStatus(o, now);
+      const ready = +o.ready || 0;
+      const expires = +o.expires || 0;
+      let detail = '';
+      if (st.state === 'pending') {
+        detail = ready > now ? ('预计 ' + fmtTime(ready) + ' 出结果') : '等待接受';
+        if (expires) detail += ' · 到期 ' + fmtTime(expires);
+      } else if (st.state === 'ready') detail = '已到成交时间，回游戏市场结算后入盒';
+      else if (st.state === 'success') detail = '已被接受，回游戏市场结算后入盒';
+      else if (st.state === 'failed') detail = '本次未被接受' + (expires ? ' · ' + fmtDur(expires - now) + '后到期退回' : '');
+      else if (st.state === 'expired') detail = '已过期' + (expires && now - expires < 120000 ? '，等待游戏退回' : '');
+      out.offers.push({
+        kind: 'world', key, state: st.state, label: st.label,
+        mon: tTradeMonText(o.mon, data), monId: +o.mon.id || 0,
+        want: tTradeWantText(o.want, data), ready, expires, detail
+      });
+    }
+    const tr = save.tradeOut;
+    if (tr && typeof tr === 'object') {
+      if (tr.world) pushWorld(tr);
+      else if (tr.mon || tr.id) {
+        const key = 'o:' + String(tr.id || '') + ':' + String(tr.mon && tr.mon.uid != null ? tr.mon.uid : '');
+        out.hasOnline = true;
+        out.onlineKey = key;
+        const expires = +tr.expires || 0;
+        out.offers.push({
+          kind: 'online', key,
+          state: tr.id ? 'pending' : (tr.sending ? 'sending' : 'pending'),
+          label: tr.id ? '进行中' : (tr.sending ? '发布中' : '等待发布'),
+          mon: tTradeMonText(tr.mon, data), monId: +(tr.mon && tr.mon.id) || 0,
+          want: tTradeWantText(tr.want, data), expires,
+          detail: tr.id ? ('等待其他玩家接受' + (expires ? ' · 到期 ' + fmtTime(expires) : '')) : '等待游戏上传挂单'
+        });
+      }
+    }
+    const list = Array.isArray(save.worldOuts) ? save.worldOuts : [];
+    for (const o of list) pushWorld(o);
+    const recent = [];
+    const mons = Array.isArray(save.mons) ? save.mons : [];
+    for (const m of mons) {
+      if (!m || !m.ot) continue;
+      const at = +m.caughtAt || 0;
+      if (!at || at < now - 7 * 86400000 || at > now + 300000) continue;
+      const from = typeof m.ot === 'string' ? m.ot : (m.ot && m.ot.name ? m.ot.name : String(m.ot));
+      recent.push({ id: +m.id || 0, mon: tTradeMonText(m, data), from, at });
+    }
+    recent.sort((a, b) => b.at - a.at);
+    out.recent = recent.slice(0, 2);
+    return out;
+  }
+  function tTradeCloudState(row, offer, nowMs, data) {
+    const now = nowMs == null ? Date.now() : +nowMs;
+    if (!row || typeof row !== 'object') {
+      return { state: 'missing', label: '云端未找到挂单', detail: '云端没有返回当前挂单，可能已结算或已撤回。' };
+    }
+    const received = row.taker_mon ? tTradeMonText(row.taker_mon, data) : '';
+    const taker = row.taker_name ? String(row.taker_name) : '';
+    const expires = Date.parse(row.expires_at) || 0;
+    if (row.status === 'accepted') {
+      if (received) {
+        return {
+          state: 'success', label: '已成功接受', received, taker,
+          detail: (taker ? taker + ' ' : '对方 ') + '用 ' + received + ' 换走了 ' +
+            (offer && offer.mon ? offer.mon : '你的宝可梦') + ' · 回游戏市场结算后入盒'
+        };
+      }
+      return { state: 'success', label: '已被接受，等待结算', detail: '已接受，等待服务器与游戏完成结算。' };
+    }
+    if (row.status === 'expired' || (expires && now >= expires)) {
+      return { state: 'expired', label: '已过期', detail: '挂单已过期，回游戏市场后可取回宝可梦。' };
+    }
+    if (!row.status || row.status === 'open') {
+      return { state: 'pending', label: '进行中', detail: '等待其他玩家接受' + (expires ? ' · 到期 ' + fmtTime(expires) : '') };
+    }
+    return { state: 'pending', label: '云端状态：' + String(row.status), detail: '' };
+  }
+  async function tFetchMyTrade(save, fetchImpl, cloud, nowMs) {
+    const cfg = cloud || (typeof TEAM_CORE !== 'undefined' && TEAM_CORE && TEAM_CORE.data && TEAM_CORE.data.cfg && TEAM_CORE.data.cfg.FRIEND_CLOUD) || T_FRIEND_CLOUD_FALLBACK;
+    const auth = tFriendAuthInfo(cfg.url);
+    const session = auth.session;
+    if (!session) {
+      const why = auth.reason === 'expired'
+        ? '游戏的登录凭据已过期'
+        : (auth.reason === 'invalid' ? '浏览器里的登录凭据格式异常' : '浏览器里没有游戏登录会话');
+      throw new Error('未找到有效的游戏登录状态（' + why + '），请先在游戏内登录后再试');
+    }
+    const payload = tJwtPayload(session.access_token);
+    const uid = payload && payload.sub ? String(payload.sub) : '';
+    if (!uid) throw new Error('无法读取游戏账号信息，请刷新游戏重新登录后再试');
+    const doFetch = fetchImpl || (typeof fetch === 'function' ? fetch : null);
+    if (!doFetch) throw new Error('当前环境不支持网络请求');
+    const sel = 'id,owner_name,owner_sprite,give_id,give_shiny,give_mon,want_id,have,reg,created_at,expires_at,status,taker_name,taker_sprite,taker_mon';
+    const url = String(cfg.url).replace(/\/+$/, '') + '/rest/v1/trades?select=' + sel + '&owner=eq.' + encodeURIComponent(uid) + '&limit=1';
+    let res;
+    try {
+      res = await doFetch(url, {
+        method: 'GET',
+        headers: {
+          apikey: cfg.key,
+          Authorization: 'Bearer ' + session.access_token,
+          Accept: 'application/json'
+        }
+      });
+    } catch (e) {
+      throw new Error('检查交换状态失败：网络请求异常（' + ((e && e.message) || e) + '）');
+    }
+    let body = null;
+    try { body = await res.json(); } catch (e) {}
+    if (!res.ok) {
+      const msg = body && (body.message || body.msg || body.error_description || body.error || body.hint);
+      const detail = '（HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : '') + '）';
+      if (res.status === 401 || res.status === 403) {
+        if (res.status === 401 || /jwt|token|expired/i.test(String(msg || ''))) throw new Error('游戏登录已失效，请刷新游戏重新登录后再试' + detail);
+        throw new Error('云端拒绝读取交换状态' + detail);
+      }
+      if (res.status === 404) throw new Error('云端暂不支持查询交换状态' + detail);
+      throw new Error('检查交换状态失败' + detail);
+    }
+    let row = body;
+    if (Array.isArray(row)) row = row[0] || null;
+    else if (row && Array.isArray(row.data)) row = row.data[0] || null;
+    return { row: row && typeof row === 'object' ? row : null, at: nowMs != null ? +nowMs : Date.now(), userId: uid };
+  }
+  function tTradeStateClass(st) {
+    if (st === 'success') return 'ok';
+    if (st === 'failed' || st === 'expired') return 'warn';
+    if (st === 'missing') return 'lock';
+    return 'next';
+  }
+  function tTradeSectionHtml(trade, cloud, data) {
+    if (!trade) return '';
+    const c = cloud || {};
+    const now = trade.now != null ? trade.now : Date.now();
+    let h = '<div class="pct-trade-block">'
+      + '<div class="pct-row" style="margin-top:8px"><span class="pct-name"><b>当前发起的交换</b></span>'
+      + '<button class="pct-small-btn" type="button" data-act="market-trade-refresh"' + (c.loading ? ' disabled' : '') + '>'
+      + (c.loading ? '检查中…' : (trade.hasOnline ? '检查交换状态' : '刷新交换状态')) + '</button></div>';
+    if (!trade.offers || !trade.offers.length) {
+      h += '<div class="pct-sub">当前没有进行中的交换。</div>';
+    } else {
+      for (const offer of trade.offers) {
+        let state = offer.state;
+        let label = offer.label;
+        let detail = offer.detail || '';
+        let extra = '';
+        if (offer.kind === 'online' && c.key === offer.key) {
+          if (c.loading) extra = '正在查询云端挂单状态…';
+          else if (c.error) extra = c.error;
+          else if (c.done) {
+            const cs = tTradeCloudState(c.row, offer, now, data || null);
+            state = cs.state;
+            label = cs.label;
+            detail = cs.detail || '';
+            if (cs.received) extra = '收到：' + cs.received;
+          }
+        }
+        h += '<div class="pct-trade-item">'
+          + '<div class="pct-row"><span class="pct-name">' + esc(offer.mon) + '</span>'
+          + '<span class="pct-pill ' + tTradeStateClass(state) + '">' + esc(label) + '</span></div>'
+          + '<div class="pct-sub">想换：' + esc(offer.want) + '</div>'
+          + (detail ? '<div class="pct-sub">' + esc(detail) + '</div>' : '')
+          + (extra ? '<div class="pct-sub">' + esc(extra) + '</div>' : '')
+          + '</div>';
+      }
+    }
+    if (trade.recent && trade.recent.length) {
+      h += '<div class="pct-sub" style="margin-top:5px"><b>最近交换入队</b>（含你发起的挂单成交和从他人挂单买入）</div>';
+      for (const r of trade.recent) {
+        h += '<div class="pct-row pct-trade-recent"><span class="pct-name">' + esc(r.mon) + '</span>'
+          + '<span class="pct-sub">' + esc((r.from ? '来自 ' + r.from + ' · ' : '') + fmtTime(r.at)) + '</span></div>';
+      }
+    }
+    h += '<div class="pct-sub" style="margin-top:5px">' + esc('世界交换按本地时间判断是否已被接受；联网交易需点“检查交换状态”读取云端挂单。已接受/已过期后，回游戏打开市场完成结算并取回宝可梦。') + '</div>'
+      + '</div>';
+    return h;
+  }
+
   let cfgUpdated = false;
   async function refreshGameConfig() {
     if (cfgUpdated) return;
@@ -838,6 +1085,7 @@
       activeCount: stones.filter(s => s.status === 'active' && s.when).length,
       dropActiveCount,
       market: tMarketDayHours(now, CFG.market),
+      trade: tBuildMarketTradeState(save, now, (typeof TEAM_CORE !== 'undefined' && TEAM_CORE.data) || null),
       event: CFG.event
     };
   }
@@ -886,6 +1134,10 @@
 #pctool-root .pct-pill.next{background:#3d3320;color:#ffd27d}
 #pctool-root .pct-pill.lock{background:#2c2f3d;color:#8f95aa}
 #pctool-root .pct-pill.warn{background:#4a2525;color:#ffb3b3}
+#pctool-root .pct-trade-block{margin-top:9px;padding-top:7px;border-top:1px solid #2c3040}
+#pctool-root .pct-trade-item{padding:5px 0;border-bottom:1px dashed #2c3040}
+#pctool-root .pct-trade-item:last-of-type{border-bottom:0}
+#pctool-root .pct-trade-recent{margin-top:2px}
 #pctool-root .pct-meta{font-size:11px;color:#a7adc2;margin-top:3px;display:flex;flex-wrap:wrap;gap:3px 10px}
 #pctool-root .pct-meta .k{color:#7f869e}
 #pctool-root .pct-note{font-size:10.5px;color:#7f869e;margin-top:6px;line-height:1.5}
@@ -1110,6 +1362,7 @@
     });
 
     const state = { open: false, tab: 'map', timer: null, mapState: null, luckState: null,
+      trade: { loading: false, key: '', done: false, row: null, at: 0, error: '' },
       team: { loading: false, mode: 'legend', data: null, engine: null, error: '', query: '', zoneId: null, tier: 0, arceusTypes: [],
         busy: false, busyKind: '', progress: '', result: null, manual: null, custom: [], monQuery: '', msg: '', lendCands: {},
         manualQuery: '', manualPick: null, manualRank: 0, manualShiny: false, virtual: {}, virtualSeq: 0,
@@ -1122,7 +1375,10 @@
       const body = root.querySelector('.pct-body');
       const footInfo = root.querySelector('.pct-foot-info');
       if (state.tab === 'map') {
-        body.innerHTML = renderMapHtml(state.mapState);
+        body.innerHTML = renderMapHtml(state.mapState, state.trade);
+        bindMap();
+        const trade = state.mapState && state.mapState.trade;
+        if (trade && trade.hasOnline && !state.trade.loading && state.trade.key !== trade.onlineKey) checkMarketTrade();
         footInfo.textContent = '时间为本地时间 · 天气与市场每整点变化';
       } else if (state.tab === 'luck') {
         state.luckState = buildLuckState(Date.now());
@@ -1158,10 +1414,43 @@
       if (state.open && state.tab === 'map') {
         const body = root.querySelector('.pct-body');
         const top = body.scrollTop;
-        body.innerHTML = renderMapHtml(state.mapState);
+        body.innerHTML = renderMapHtml(state.mapState, state.trade);
         body.scrollTop = top;
+        bindMap();
       }
       updateBadge();
+    }
+
+    function bindMap() {
+      const btn = root.querySelector('[data-act="market-trade-refresh"]');
+      if (btn) btn.onclick = () => checkMarketTrade();
+    }
+
+    async function checkMarketTrade() {
+      const saved = readSave();
+      const data = (typeof TEAM_CORE !== 'undefined' && TEAM_CORE.data) || null;
+      const built = tBuildMarketTradeState(saved, Date.now(), data);
+      const online = built.offers.find(o => o.kind === 'online' && o.key);
+      if (!online) {
+        state.trade = { loading: false, key: '', done: false, row: null, at: 0, error: '' };
+        renderMapNow();
+        return;
+      }
+      if (state.trade.loading && state.trade.key === online.key) return;
+      state.trade = { loading: true, key: online.key, done: false, row: null, at: 0, error: '' };
+      renderMapNow();
+      try {
+        const res = await tFetchMyTrade(saved);
+        const cur = tBuildMarketTradeState(readSave(), Date.now(), data);
+        if (cur.onlineKey === online.key) {
+          state.trade = { loading: false, key: online.key, done: true, row: res.row || null, at: res.at || Date.now(), error: '' };
+        } else {
+          state.trade = { loading: false, key: '', done: false, row: null, at: 0, error: '' };
+        }
+      } catch (e) {
+        state.trade = { loading: false, key: online.key, done: false, row: null, at: 0, error: (e && e.message) || String(e) };
+      }
+      renderMapNow();
     }
 
     function setOpen(open) {
@@ -1996,7 +2285,7 @@
   function tMarketShort(level) {
     return T_MARKET_SHORT[level] || ('档' + (+level + 1));
   }
-  function marketCardHtml(st) {
+  function marketCardHtml(st, tradeState) {
     const nowMs = st && st.now != null ? st.now : Date.now();
     const now = new Date(nowMs);
     const hours = (st && Array.isArray(st.market)) ? st.market : tMarketDayHours(nowMs, CFG.market);
@@ -2024,10 +2313,11 @@
       + '<div class="pct-sub" style="margin-top:2px">' + esc('今日 24 小时活跃度（按游戏同款逐小时算法预测）' + nextTxt) + '</div>'
       + '<div class="pct-mood-grid">' + cells + '</div>'
       + '<div class="pct-sub" style="margin-top:5px">' + esc('整点档位概率：' + probTxt + '。越活跃，适合你的异色交换越多，你发起的交换也越容易被接受。') + '</div>'
+      + tTradeSectionHtml(st.trade, tradeState, (typeof TEAM_CORE !== 'undefined' && TEAM_CORE.data) || null)
       + '</div>';
   }
 
-  function renderMapHtml(st) {
+  function renderMapHtml(st, tradeState) {
     if (!st) return '<div class="pct-empty">加载中…</div>';
     let h = '';
     if (!st.hasSave) {
@@ -2042,7 +2332,7 @@
     }
 
     // ---- 今日市场活跃度 ----
-    h += marketCardHtml(st);
+    h += marketCardHtml(st, tradeState);
 
     // ---- 天气超级团体战 ----
     h += '<div class="pct-sec"><b>天气超级团体战 · 超级石</b><span>整点刷新 · 按时间排序</span></div>';
@@ -9284,7 +9574,7 @@
       weeklyBossInfo, bossForWeekKey, tLegendOpenHint, localIsNight, parseChapters, tZoneOptionsHtml, buildMapState, STONE_RAIDS, LEGEND_MEGA, WILD_DROPS, SPOT_DROPS,
       weekKeyOf, nextReset, renderMapHtml, T_WORLD_TRADE_FALLBACK, T_MARKET_LABELS, T_MARKET_SHORT,
       tMarketCfg, tExtractWorldTrade, tMarketHash, tMarketRng, tMarketMoodLevel, tMarketDayHours,
-      tMarketLabel, tMarketShort, marketCardHtml,
+      tMarketLabel, tMarketShort, marketCardHtml, tTradeMonText, tTradeWantText, tWorldOfferStatus, tBuildMarketTradeState, tTradeCloudState, tFetchMyTrade, tTradeStateClass, tTradeSectionHtml,
       buildLuckState, renderLuckHtml, updateLuckTracker, LUCK_TRACK_KEY, STONE_NAME_ZH,
       LEGEND_FIXED_NAMES, ROAM_NAMES, wildDropGroups, collectLegendSamples, collectRaidSamples, megaStats,
       updateMonSampleLog, ownMonsForLuck, LUCK_MON_LOG_KEY,
