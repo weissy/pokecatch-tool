@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 个人助手（配队 / 运气 / 地图）
 // @namespace    pokecatch-tool
-// @version      0.15.0
+// @version      0.15.1
 // @updateURL    https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @downloadURL  https://raw.githubusercontent.com/weissy/pokecatch-tool/main/pokecatch-tool.user.js
 // @description  传说/阿尔宙斯/宝可方块首领/超级团体战/地下通道配队（真实战斗引擎模拟）、运气统计、超级石与天气提醒。仿 BGM 脚本的图标+展开窗口（CSP 安全，不使用 eval）。对应游戏版本 v0.6.41。
@@ -22,7 +22,7 @@
    * 常量 / 兜底数据
    * ================================================================== */
   const SAVE_KEY = 'gachamon-save-v1';
-  const TOOL_VERSION = '0.15.0';
+  const TOOL_VERSION = '0.15.1';
   const GAME_VERSION = '0.6.41';
   const T_FAB_POS_KEY = 'pctool-fab-pos-v1';
   // 世界市场兜底配置（优先从游戏 bundle 读取，游戏更新频次时自动跟上）
@@ -595,38 +595,87 @@
     if (!s || s === 'any' || s === 'none') return '任意宝可梦';
     return s;
   }
-  // 世界交换的状态完全可由本地存档推算：到 ready 时间且没有被拒绝（no=false 或无 ask 的直换）= 已接受。
-  function tWorldOfferStatus(offer, nowMs) {
+  // 世界交换的结果在发起时就已确定：普通单写入 ready（0 表示未匹配到），
+  // 闪光单由 id + tick 序号的确定性哈希决定，旧存档的 ask/roll 也直接决定是否成交。
+  function tWorldRoll(str) {
+    let h = 2166136261;
+    const s = String(str);
+    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+    h ^= h >>> 15;
+    h = Math.imul(h, 2246822507);
+    h ^= h >>> 13;
+    return (h >>> 0) / 4294967296;
+  }
+  function tMarketSpeed(nowMs, wt) {
+    const cfg = tMarketCfg(wt);
+    const lv = tMarketMoodLevel(nowMs, wt);
+    const row = lv >= 0 && cfg.SHINY_MOOD[lv];
+    return (row && +row[2]) ? +row[2] : 1;
+  }
+  // 与游戏 WorldTrade 的闪光 tick 判定同款；模拟到到期前 5 分钟，提前算出最终结果。
+  function tWorldTickOutcome(o, wt) {
+    if (!o || !o.tx || !o.at || !o.expires || !o.id) return null;
+    const at = +o.at, expires = +o.expires;
+    const end = expires - 5 * 60000;
+    const tx = +o.tx || 0, t0 = +o.t0 || 0, tt = +o.tt || 0;
+    const tp = +o.tp || 0, tf = o.tf != null ? +o.tf : tp;
+    const tr = o.tr != null ? +o.tr : 0, ta = o.ta != null ? +o.ta : 1;
+    const da = tt ? at + tt * 60000 : Infinity;
+    let it = at;
+    for (let xt = 0; xt < 1000; xt++) {
+      it += ((xt === 0 && t0) || tx) * 60000 / (tMarketSpeed(it, wt) || 1);
+      if (o.sure && it > Math.min(da, end)) return { ok: true, ready: Math.round(Math.min(da, end)) };
+      if (it > end) return { ok: false, ready: 0 };
+      const p = Math.max(tp, tf * Math.pow(tr, xt)) * (it > da ? ta : 1);
+      if (tWorldRoll(String(o.id) + ':' + xt) < p) return { ok: true, ready: Math.round(it) };
+    }
+    return null;
+  }
+  function tWorldOfferStatus(offer, nowMs, wt) {
     const o = offer && typeof offer === 'object' ? offer : {};
     const now = nowMs == null ? Date.now() : +nowMs;
+    const cfg = wt !== undefined ? wt : (typeof CFG !== 'undefined' ? CFG.market : null);
     const ready = +o.ready || 0;
     const expires = +o.expires || 0;
-    if (o.no === false) {
-      if (ready && now >= ready) return { state: 'success', label: '已接受，待结算' };
-      if (expires && now >= expires) return { state: 'expired', label: '已过期' };
-      return { state: 'pending', label: '等待接受' };
-    }
-    if (o.no === true) {
-      if (expires && now >= expires) return { state: 'expired', label: '已过期' };
-      return { state: 'failed', label: '未被接受' };
-    }
-    // 直换（无 ask）不会经过 roll/no，到 ready 即被接受。
-    if (ready && now >= ready) {
-      if (o.ask == null) return { state: 'success', label: '已接受，待结算' };
-      // 带 ask 的挂单：游戏轮询时按 roll >= min(.95, ask * mood(ready)) 决定 no；
-      // 若存档里还没写入 no，可按同款算法预先判断，准确显示成功/未成交。
-      if (o.no == null && o.roll != null && isFinite(+o.roll)) {
-        const rows = (CFG.market && CFG.market.SHINY_MOOD) || [];
-        const lv = tMarketMoodLevel(ready, CFG.market);
-        const mood = (lv >= 0 && rows[lv] && (+rows[lv][1] || 0) > 0) ? +rows[lv][1] : 1;
-        const accepted = (+o.roll) < Math.min(.95, (+o.ask) * mood);
-        return accepted ? { state: 'success', label: '已接受，待结算' } : { state: 'failed', label: '未被接受' };
+    const expired = !!(expires && now >= expires);
+    const failed = why => {
+      if (expired) return { state: 'expired', label: '已过期', ready: 0, detail: '已过期，等待游戏退回' };
+      return {
+        state: 'failed', label: '不会成交', ready: 0,
+        detail: '发起时已确定不会成交' + (why ? '（' + why + '）' : '') +
+          (expires ? '，' + fmtDur(expires - now) + ' 后到期退回' : '')
+      };
+    };
+    const success = r => {
+      const at = r > 0 ? r : 0;
+      if (at && now < at) {
+        return { state: 'success', label: '已确定成交', ready: at, detail: '发起时已确定成交，预计 ' + fmtTime(at) + ' 结算' };
       }
-      if (expires && now >= expires) return { state: 'expired', label: '已过期' };
-      return { state: 'ready', label: '已到成交时间' };
+      return { state: 'success', label: '已确定成交，待结算', ready: at, detail: '发起时已确定成交，回游戏市场结算后入盒' };
+    };
+    if (o.no === false) return success(ready);
+    if (o.no === true) return failed('');
+    if (ready > 0) {
+      if (o.ask != null && o.roll != null && isFinite(+o.roll)) {
+        const rows = (cfg && cfg.SHINY_MOOD) || [];
+        const lv = tMarketMoodLevel(ready, cfg);
+        const mood = (lv >= 0 && rows[lv] && (+rows[lv][1] || 0) > 0) ? +rows[lv][1] : 1;
+        if (!((+o.roll) < Math.min(.95, (+o.ask) * mood))) return failed('未被接受');
+      }
+      return success(ready);
     }
-    if (expires && now >= expires) return { state: 'expired', label: '已过期' };
-    return { state: 'pending', label: '等待接受' };
+    if (o.tx && o.at && o.id) {
+      const pred = tWorldTickOutcome(o, cfg);
+      if (pred && pred.ok) return success(pred.ready);
+      if (pred && !pred.ok) return failed('到期前未成交');
+      if (expired) return { state: 'expired', label: '已过期', ready: 0, detail: '已过期，等待游戏退回' };
+      return { state: 'pending', label: '结果已确定', ready: 0, detail: '发起时结果已确定，等待游戏市场结算' };
+    }
+    if (o.myst) {
+      if (expired) return { state: 'expired', label: '已过期', ready: 0, detail: '已过期，等待游戏退回' };
+      return { state: 'pending', label: '结果已确定', ready: 0, detail: '神秘交换的结果在发起时确定，回游戏市场查看最终交换对象' };
+    }
+    return failed('未匹配到交换对象');
   }
   function tBuildMarketTradeState(save, nowMs, data) {
     const now = nowMs == null ? Date.now() : +nowMs;
@@ -639,21 +688,13 @@
       const key = 'w:' + id + ':' + String(o.mon && o.mon.uid != null ? o.mon.uid : '') + ':' + String(+o.at || 0);
       if (seen.has(key)) return;
       seen.add(key);
-      const st = tWorldOfferStatus(o, now);
-      const ready = +o.ready || 0;
+      const st = tWorldOfferStatus(o, now, CFG.market);
+      const ready = st.ready != null ? st.ready : (+o.ready || 0);
       const expires = +o.expires || 0;
-      let detail = '';
-      if (st.state === 'pending') {
-        detail = ready > now ? ('预计 ' + fmtTime(ready) + ' 出结果') : '等待接受';
-        if (expires) detail += ' · 到期 ' + fmtTime(expires);
-      } else if (st.state === 'ready') detail = '已到成交时间，回游戏市场结算后入盒';
-      else if (st.state === 'success') detail = '已被接受，回游戏市场结算后入盒';
-      else if (st.state === 'failed') detail = '本次未被接受' + (expires ? ' · ' + fmtDur(expires - now) + '后到期退回' : '');
-      else if (st.state === 'expired') detail = '已过期' + (expires && now - expires < 120000 ? '，等待游戏退回' : '');
       out.offers.push({
         kind: 'world', key, state: st.state, label: st.label,
         mon: tTradeMonText(o.mon, data), monId: +o.mon.id || 0,
-        want: tTradeWantText(o.want, data), ready, expires, detail
+        want: tTradeWantText(o.want, data), ready, expires, detail: st.detail || ''
       });
     }
     const tr = save.tradeOut;
@@ -811,7 +852,7 @@
           + '<span class="pct-sub">' + esc((r.from ? '来自 ' + r.from + ' · ' : '') + fmtTime(r.at)) + '</span></div>';
       }
     }
-    h += '<div class="pct-sub" style="margin-top:5px">' + esc('世界交换按本地时间判断是否已被接受；联网交易需点“检查交换状态”读取云端挂单。已接受/已过期后，回游戏打开市场完成结算并取回宝可梦。') + '</div>'
+    h += '<div class="pct-sub" style="margin-top:5px">' + esc('世界交换是否成交在发起时已确定，到点自动成交或到期退回；联网交易需点“检查交换状态”读取云端挂单。已确定成交/已过期后，回游戏市场完成结算并取回宝可梦。') + '</div>'
       + '</div>';
     return h;
   }
